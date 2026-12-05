@@ -229,7 +229,7 @@
     - `origin-version.toml`'s comment says what the loader does today;
     - the kernel manifest's `cet.shstk` is false until the kernel has shadow stacks;
     - `xtask` passes the canonical flags to `onbf-pack`, so `flags_digest` records them;
-    - the AP trampoline's frame is not writable through the direct map while it is executable, and `smp.rs`'s comment says what holds.
+    - the AP trampoline's frame is not writable through the direct map while it is executable, and `smp.rs`'s comment says what holds. *(Done by TASKS item 250, 2026-12-05.)*
 22. **Build settings and CI (item 123):** `overflow-checks = true` for the kernel and the loader, with the cost measured; the loader refuses a processor below x86-64-v3, and then the kernel is built with `+popcnt,+lzcnt,+bmi1,+bmi2,+movbe`; CI runs `developer-tools/toolchain/verify.sh`, builds with `--locked` and checks the compiler's commit. **The CI half (`verify.sh` in CI, `--locked`, the compiler's commit, and §10's `wcslen` test inside the loader) is task 22a, built on `claude/blissful-hopper-8ab31a` on 2026-11-12, not landed and not yet run in CI: its contract and result are under "Task contracts". The other half (overflow checks, the loader's refusal, the kernel's target features) needs boots and a measured cost, and is not started.**
 23. **What lives in the kernel (item 111):** the ADR (a user-mode service by default; a stated reason for kernel placement; the no-panic rule for every in-kernel path that reads outside data). Then the modules that are not the kernel's move out of `framekernel` to the crates §81 names. Twelve are named by nothing today: `base64`, `json`, `glob`, `editbuffer`, `semver`, `deflate`, `dns`, `route`, `hashmap`, `utf16`, `originfs`, `klog`.
 24. **64-bit handles (item 109; ADR-0005 Amendment 6, E1), after S3-5b and S3-6 land:** the kernel's table, `origin-abi`, `origin.kernel.oidl`, `docs/spec/OIDL.md` §10, every generated crate and the hostile corpus, in one `user-abi` minor. **Built as task S4-0, TASKS item 38 (contract below).**
@@ -899,6 +899,7 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
 182. **EXE and LIB images hold 1 to 16 SEGMENT sections (TASKS item 164's triage, D164-8; ONBF §6.1). Numbered by the coordinating session on 2026-11-28; batch 13.**
     - **Why:** §6.1 says an EXE or LIB holds 1–16 SEGMENT sections. `onbf-format` sets no minimum, and accepts one with none. Nothing reads EXE or LIB images yet.
     - **What:** the parser refuses an EXE or LIB with no SEGMENT. With it come a host test, a malicious-corpus case, and the removal of the N-version comparison's D164-8 entry.
+    - **Built 2026-12-03** on `claude/b17-lane-c-t189`, with TASKS items 189 and 190, as one piece (their entry, below); not landed.
 183. **A requirements-done badge in the README (the owner's request, 2026-11-28; CLAUDE.md §1, §7). Numbered by the coordinating session on 2026-11-28; batch 12, lane C; built on 2026-11-28 on `claude/b12-lane-c-tools-f03f10`, to the contract the coordinating session ruled on (Q1 to Q7; its entry, below); not landed.**
     - **What:**
       - `cargo xtask progress` also writes an SVG badge into the repository, carrying the progress page's first figure: the share of requirements done, and their count.
@@ -929,8 +930,10 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
 
       Each comes with a host test, a malicious-corpus case and a control. When it lands, D164-9, D164-10 and D164-11 leave `known-disagreements`.
     - **Given to lane C on 2026-12-03,** with item 190, after item 245's first part is handed over. Both are on `main` before item 245's loader, which reads a program's file from a disk.
+    - **Built 2026-12-03** on `claude/b17-lane-c-t189`, with TASKS items 182 and 190, as one piece (their entry, below); not landed.
 190. **The signature-block parser's rules of readings A28 and A30 (owner items 403 and 405; ONBF errata). Numbered by the coordinating session on 2026-11-28; batch 13.**
     - **What:** `SignatureBlock::parse` refuses a non-empty `chain` and a statement `profile` outside 1–8, in every mode. Each comes with a host test and a control. When it lands, D164-5 and D164-12 leave `known-disagreements`.
+    - **Built 2026-12-03** on `claude/b17-lane-c-t189`, with TASKS items 182 and 189, as one piece (their entry, below); not landed.
 191. **The second parser follows owner items 400, 404, 406 and 407 (TASKS item 164; ONBF errata A24, A29, A31 and A32). Numbered by the coordinating session on 2026-11-28; for the session that wrote `onbf-second`, after batch 12 is on `main`.**
     - **What:** `onbf-second`:
       - narrows R6 to the file-backed bytes;
@@ -1230,9 +1233,11 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
 
 244. **A2: sealed memory objects, each page checked when it is first filled (ADR-0005 K5 and K6; CL66). Numbered by the coordinating session on 2026-12-03; lane A, after TASKS item 240; it lands after items 238 and 241.**
     - **What:** content that cannot change, with its root and page hashes from the boot information; a page that does not match is not mapped, and the process gets an integrity fault.
+    - **With it** comes part 2 of TASKS item 245, the mapping rule, which acts on these objects only (ruled on 2026-12-03).
 
 245. **A3: the first program's image from the boot loader, the Code Integrity Table, and the mapping rule (ADR-0002 Amendment 8; ADR-0005 K6; CL68). Numbered by the coordinating session on 2026-12-03; after TASKS item 244.**
     - **What:** the loader reads and verifies `FIRST.OSE` and lists its root in boot information 0.9; the kernel checks each entry's shape and builds the table once; `memory_map` allows `execute` only inside a listed object's executable range.
+    - **In two parts** (ruled on 2026-12-03): part 1 is the loader, the boot information and the table, before TASKS item 244, which needs the root and the page hashes; part 2 is the mapping rule, with TASKS item 244. Part 1's entry is under "Task contracts".
 
 246. **A4: `process_create` and `process_start`, behind `process.launch` (ADR-0005 K1 to K4; CL67). Numbered by the coordinating session on 2026-12-03; after TASKS item 244.**
     - **What:** the calls in the interface language, the kernel and `origin.core`, with the start's check that the child alone holds its memory, and K9's controls for them. An unmap whose shootdown times out marks the object for good, in `withdraw` as well as in `unmap` (K4 (6)).
@@ -1483,6 +1488,7 @@ One row for each backlog item whose work is finished, added by whoever lands the
 | 101 | completed | PR 90 |
 | 106 | completed | PR 57 |
 | 112 | completed | PR 50 |
+| 113 | completed | batch 18, part 2 |
 | 116 | completed | PR 50 |
 | 117 | completed | PR 90 |
 | 121 | completed | PR 57 |
@@ -1553,9 +1559,11 @@ One row for each backlog item whose work is finished, added by whoever lands the
 | 240 | completed | PR 126 |
 | 242 | completed | PR 126 |
 | 249 | completed | PR 126 |
+| 250 | completed | batch 18, part 2 |
 | 251 | completed | PR 126 |
 | 252 | completed | PRs 122 and 123 |
 | 256 | completed | PR 126 |
+| 267 | completed | batch 18, part 2 |
 
 ## Task contracts (CLAUDE.md §78; decision item 122)
 
@@ -7092,26 +7100,28 @@ Assigned by the coordinating session on 2026-11-26. Built on `claude/t143-kani-a
 
 **The runs.** At `56e8d38c`, on the development Mac (Apple M1 Max, 64 GB; on AC power until 15:37:52 UTC and on battery after, its power mode set to high, with no sleep in `pmset -g log`), one harness at a time, each in a turn of its own, by `cargo xtask kani --harness <name>` with Kani 0.68.0 and CBMC 6.11.0 at Kani's default solver, on 2026-11-26 from 13:44 to 16:22 UTC: each of the 18 harnesses verified with every cover satisfied, and each of the 27 controls was caught, on the check it names, by every harness it names (31 pairs). The times are Kani's verification time for the harness, then for each of its controls; the memory is the largest process of the run (`/usr/bin/time -l`), in GB of 10⁹ bytes.
 
-| Harness | Proof | Controls | Memory |
-|---|---|---|---|
-| `frames::proofs::new_frees_exactly_the_owned_frames` | 70 s | 69, 73, 73 s | 5.7 GB |
-| `frames::proofs::new_refuses_a_bitmap_too_small` | 39 s | 29 s | 3.0 GB |
-| `frames::proofs::new_refuses_more_than_eight_ranges` | 2 s | 154 s | 6.1 GB |
-| `frames::proofs::allocate_hands_out_a_free_frame` | 52 s | 16, 18 s | 1.0 GB |
-| `frames::proofs::allocate_hands_out_a_free_frame_one_word` | 19 s | 16 s | 0.9 GB |
-| `frames::proofs::free_takes_back_only_what_was_handed_out` | 51 s | 39, 36 s | 1.0 GB |
-| `frames::proofs::free_takes_back_only_what_was_handed_out_one_word` | 27 s | 27 s | 1.0 GB |
-| `frames::proofs::claim_takes_only_a_free_frame` | 47 s | 41 s | 1.1 GB |
-| `frames::proofs::claim_takes_only_a_free_frame_one_word` | 29 s | 25 s | 1.1 GB |
-| `frames::proofs::allocate_run_hands_out_a_free_aligned_run` | 99 s | 40, 123 s | 2.6 GB |
-| `frames::proofs::free_run_is_all_or_nothing` | 110 s | 24, 108, 97 s | 2.5 GB |
-| `frames::proofs::two_hand_outs_never_overlap` | 298 s | 255 s | 5.0 GB |
-| `heap::proofs::plan_fits_every_layout` | 0.5 s | 0.4 s | 0.3 GB |
-| `heap::proofs::take_free_bit_takes_the_lowest_free_bit` | 3.3 s | 2.9 s | 0.4 GB |
-| `heap::proofs::the_rotation_stubs_equal_core_s` | 11 s | 11 s | 0.5 GB |
-| `heap::proofs::allocate_keeps_the_heap_whole` | 128 s | 129, 118, 115, 119 s | 4.0 GB |
-| `heap::proofs::free_takes_back_only_a_live_block` | 135 s | 179, 119, 100, 120 s | 3.3 GB |
-| `heap::proofs::two_allocations_never_overlap` | 87 s | 57 s | 6.4 GB |
+| Harness | Proof | Controls | Memory | Proof since TASKS item 245 |
+|---|---|---|---|---|
+| `frames::proofs::new_frees_exactly_the_owned_frames` | 70 s | 69, 73, 73 s | 5.7 GB | 92 s, 6.7 GB |
+| `frames::proofs::new_refuses_a_bitmap_too_small` | 39 s | 29 s | 3.0 GB | 49 s, 4.7 GB |
+| `frames::proofs::new_refuses_more_than_eight_ranges` | 2 s | 154 s | 6.1 GB | 2 s |
+| `frames::proofs::allocate_hands_out_a_free_frame` | 52 s | 16, 18 s | 1.0 GB | 53 s, 1.1 GB |
+| `frames::proofs::allocate_hands_out_a_free_frame_one_word` | 19 s | 16 s | 0.9 GB | 31 s, 1.0 GB |
+| `frames::proofs::free_takes_back_only_what_was_handed_out` | 51 s | 39, 36 s | 1.0 GB | 70 s, 1.5 GB |
+| `frames::proofs::free_takes_back_only_what_was_handed_out_one_word` | 27 s | 27 s | 1.0 GB | 47 s, 1.6 GB |
+| `frames::proofs::claim_takes_only_a_free_frame` | 47 s | 41 s | 1.1 GB | 94 s, 2.5 GB |
+| `frames::proofs::claim_takes_only_a_free_frame_one_word` | 29 s | 25 s | 1.1 GB | 58 s, 2.1 GB |
+| `frames::proofs::allocate_run_hands_out_a_free_aligned_run` | 99 s | 40, 123 s | 2.6 GB | 82 s, 2.9 GB |
+| `frames::proofs::free_run_is_all_or_nothing` | 110 s | 24, 108, 97 s | 2.5 GB | 196 s, 3.1 GB |
+| `frames::proofs::two_hand_outs_never_overlap` | 298 s | 255 s | 5.0 GB | 298 s, 4.9 GB |
+| `heap::proofs::plan_fits_every_layout` | 0.5 s | 0.4 s | 0.3 GB | not run again |
+| `heap::proofs::take_free_bit_takes_the_lowest_free_bit` | 3.3 s | 2.9 s | 0.4 GB | not run again |
+| `heap::proofs::the_rotation_stubs_equal_core_s` | 11 s | 11 s | 0.5 GB | not run again |
+| `heap::proofs::allocate_keeps_the_heap_whole` | 128 s | 129, 118, 115, 119 s | 4.0 GB | not run again |
+| `heap::proofs::free_takes_back_only_a_live_block` | 135 s | 179, 119, 100, 120 s | 3.3 GB | not run again |
+| `heap::proofs::two_allocations_never_overlap` | 87 s | 57 s | 6.4 GB | not run again |
+
+**Since TASKS item 245** (2026-12-04) the allocator has kept ranges, so every harness of `frames::proofs` draws up to 2 of them and ran again, on the same Mac and the same Kani. Most take longer, none more than twice as long. `two_hand_outs_never_overlap` draws none and costs what it did. TASKS item 245's entry has the three new harnesses and the controls.
 
 Every run is inside the local budget of 5 minutes and 8 GB. `two_hand_outs_never_overlap` is inside it by 2 s: at `6201e1b8` it took 186 s and its control 206 s. The rise is not explained: `56e8d38c` changed the specifications it calls (R143-4) and the steps' bodies (R143-1), and this run was on battery; none of the three was measured apart. The run had a processor to itself (555 s of user time in 558 s). If a later local run passes 5 minutes, its bound (8 frames) comes down and the records say so. The times on CI's standard runner are not known yet.
 
@@ -7699,6 +7709,8 @@ So the invariant holds after any sequence of `allocate`, `free`, `claim`, `alloc
 | `reclaim-not-recorded` | caught: "reclaim takes over its kind" | 136 s | 3.45 GB |
 
 The first run, at `c50396a9` before R154-B1's assertion, from 02:10 to 02:25 UTC: the harness verified with 1,362 checks in 241 s (3.46 GB), and the same four controls were caught on the same checks in 232, 47, 202 and 143 s.
+
+**Since TASKS item 245** (2026-12-04) this harness puts a stand-in in `allocatable`'s place, which a harness of its own proves right. It takes 77 s and 1.9 GB, and its four controls are each caught, in at most 72 s and 1.9 GB.
 
 The three unreachable checks are `set_free`'s branch that marks a frame used (its shift and its subtraction), which `reclaim` never takes, and one in core's formatting of a panic message, which no path reaches. Every run is inside the local budget of 5 minutes and 8 GB. The other 18 `origin-frame` harnesses were not run again: none of them calls `reclaim`, and no code they call changed.
 
@@ -13485,3 +13497,519 @@ Built by lane A on `claude/b17-lane-a-t266` on 2026-12-04, on `15da0a75` (batch 
 | Performance constraints | None set. Nothing on a path that runs after the boot's proofs changed |
 | Required tests | The host tests above, the controls, one kernel boot under load |
 | Acceptance | The rule's clauses each have a control that fails without it; our boots fail on its words; the gates pass |
+
+### 238. A1: the program profile's writer and the first parser's side (items 447, 448 and 452; ONBF errata EX2 to EX7)
+
+Built by lane C on `claude/b16-lane-c-t238` on 2026-12-03, from batch 15 (`a75a3397`) with the pull request of item 452's texts (`9de3fec3`), and merged with batch 15's final head (`28fcb97b`). The contract was ruled that day. **It lands in one batch with TASKS item 241,** the second parser's side. Until then the two parsers disagree on role 6 and on an EXE's manifest, and `cargo xtask check` on this branch alone fails in their comparison, as it must. **No person has reviewed it.**
+
+**What there is now.**
+- **The text** (`471df059`): parts 1 to 3 of the text shared with TASKS item 241, in ONBF §4.4, §6.1, §7.1, §7.2 and §7.5, its errata and the key registry.
+- **`onbf-format`** reads what an EXE holds today, and nothing more:
+  - the role `origin-boot-program` (6), in suite OSS-1R only;
+  - `ExeManifest`, keys 0 to 8, with its checks against the image, and `build_id` over every SEGMENT with the hash from the caller;
+  - refusals of their own for what the format names and does not define yet (keys 9 to 11, and the section kinds EX3 shuts out, EXPORTS with them), apart from "unknown", so that a loader can say that an image is newer than the system;
+  - `read_relocs`, which reads an EXE's RELOCS against the section table alone. It needs no memory for the image, so it has no limit by span.
+- **`onbf-verify`:** `verify_program_block`, beside `verify_krn_block`. **The role and the profile are the called function's own and are never taken from the file.** A trust store whose key for the role is of another suite is refused whole, before the block is read (EX4). **This changes the kernel's path in one case:** a store with a good kernel key and, beside it, a kernel-role key of the wrong length verified with the good one before, and is refused now. The loader's one compiled-in store is not such a store: its build holds each key's length.
+- **`onbf-pack`:** `exe`, which makes an EXE image and a table of its import slots from the linker's output, and `sign-program`.
+  - **The table is beside the image,** because an EXE has no section for imports yet (EX3). It names the `build_id` it belongs to and the fingerprint of the `origin.core` it was made against. The Loader Service's build takes it (TASKS item 247).
+  - **The executable segment is filled with zeros to a whole page.** F4 asks that its pages in the file hold nothing else, and C1 fixes where the next section starts, so the writer cannot move it. This costs at most 4,095 bytes a program. A segment that takes more memory than that is refused, by the writer and by its reader: the rest would be executable pages that no page of the file holds, which the table could never list.
+  - **What the kernel's writer and this one share** is in one module. A kernel's image did not change by a byte: `cargo xtask build` at `28fcb97b`, with the old packer, and at `9e641974`, with this one, each in a folder of its own and with the same compiler and flags, gave the same file of 2392432 bytes, SHA-256 `c9920acf3d0dbd8c5211b04e2e44aa8494f4ad5a7e3f063f5ec59198885a2e03`.
+- **The comparison's first side** renders an EXE's manifest, relocations, role and cross-checks, as VERDICT's version 2 says (`207fb32d`). The comparator's EXE inputs are TASKS item 241's. Two of the committed malicious inputs, which are not about EXE, now use another profile, since an EXE with their sections is refused for that first; and one made input is gone, an EXE with a section that EX3 shuts out. Their generators wrote all three changes, and the corpus's index.
+- **The fuzz targets** `onbf_image` and `onbf_image_built` write and read EXE images, with four new seeds each. The committed seeds did not change.
+
+**Tests.** At `9e641974`, with batch 15 merged in: `onbf-format` 69, `onbf-verify` 20, `onbf-pack` 143 in its library and 15 in its test programs, `origin-boot-uefi` 125, the first side 23, and the fuzz harness 108. All pass, and Clippy is clean.
+- **From a compiled program to the loader's check:** one test packs a program that `rustc` and the linker made, signs it, and runs `verify_program_block`'s path over it.
+- **Every refusal has an image of its own,** changed in one place, and the soaks say which refusals they reached. One of them never reached an address past the last one in its first run; it does now.
+- **The first run of the whole** (04:23 UTC) failed in five tests. Three were faults of the tests: an expected text without a line that the review's answer added, two layouts with their segments out of order, and the soak above. Two were committed inputs that their generators had to write again. No code changed for any of them.
+
+**Planted faults** (`9e641974`): 30, each in one or two places of `onbf-format`, `onbf-verify` or `onbf-pack`, each followed by the crate's own tests. **All 30 were caught.** They are: the padding left out, and left out with the writer's own check blind to it; the role and the profile taken from the file; a key taken for any role; the trust store's suite unchecked; role 6 in suite 1; each bound of the stack and of the span moved by one page, up and down; the "not supported" refusals of a key and of a section skipped; `build_id` unchecked; RELOCS into read-only memory, into the zero-filled tail, over a segment's end, and not greedy; a program signed in the kernel's role, and any image signed as a program; more executable memory than pages of the file, when packed and when read; the import slots unchecked; and the command's three refusals (one path for two files, a foreign file replaced, a number with a sign).
+
+**Review.** One independent AI reviewer read pieces 2 to 4 with the properties they must hold, and not the author's reasoning. It found nothing blocking. Its findings and the answers:
+1. **An executable segment with a zero-filled tail of a page or more was packed and accepted.** Fixed: refused by name, when an image is made and when it is read.
+2. **No test ran the two commands, or packed a program that the linker really made.** Fixed: a compiled program goes through `exe` and `sign-program` to the loader's own check.
+3. **`exe` could overwrite its own input, or a file that is not its table.** Fixed: two options that name one file are refused, however each is written, and so is an `--imports` file that is there and does not begin as this program's table does.
+4. **An EXE with EXPORTS was refused as "not allowed" where EX3 says "not supported".** Fixed in the parser. The verdict was a refusal either way.
+5. **`verify_program_block` reads the block and not the image's header.** Its documentation now says what its caller must check. The kernel's function is the same.
+6. **The trust store's check changes the kernel's path in one case.** It is said above.
+7. **The writer's last check left out `cet.shstk` and the import slots.** Fixed, with a test that reaches each of its refusals.
+8. **F4's rule is in the host tool alone.** TASKS item 245 moves it to `onbf-format`, as its contract was ruled.
+9. **Weak tests:** one compared a call with itself, one read no MERKLE section, two asked only for "an error", and two comments named the wrong erratum. Each is fixed.
+10. **`onbf-pack` took `+4096` as a number.** Fixed: digits only, for every command.
+11. **The rules of A21, A25, A27, A28 and A30 are not in `onbf-format` yet** (TASKS items 189 and 190). Both items should land before TASKS items 245 and 247, which read files from a disk. Not changed here.
+
+**No person has reviewed it.**
+
+**Limits.**
+- **Nothing loads an EXE.** The boot loader reads one with TASKS item 245, and the Loader Service starts one with TASKS item 247. Host tests and the fuzz targets are the only readers.
+- **Two readers of RELOCS on the first side:** the boot loader's `apply_relr`, which places a kernel, and `read_relocs`. The loader's was left as it is, since moving it would change the boot path.
+- **`cet.shstk` is written `true`,** as §6.1.3 has it for every native image. It says that the program can run with a shadow stack. Nothing enables one yet (ADR-0005 K8).
+- **No thread-local storage, no dependency but `origin.core`, one executable segment:** each is refused by name.
+- **The role's key is a test key only.** The loader's trust store has no key of the role until TASKS item 245.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 238 (A1 of the path to the first program) |
+| Objective | An EXE image can be written, signed, read and checked, and a wrong one is refused |
+| Source ownership | `runtime/onbf/format/`, `runtime/onbf/verify/`, `developer-tools/onbf-pack/`, `tests/onbf-nversion/first/`, `tests/fuzz/harness/` and its seeds, `boot/uefi/src/kernel.rs` (a renamed type and one message), ONBF's texts |
+| Architecture contract | ONBF §4.4, §5, §6.1, §6.1.2, §7 with errata C1, A24 and EX2 to EX7; ADR-0002 Amendment 8, F2 and F4 |
+| Specifications | The ELF gABI and the x86-64 psABI, as `onbf-pack` read them already; RFC 8949 §4.2.1 |
+| Required dependencies | TASKS item 241, in the same batch |
+| Security invariants | What a block is checked for comes from the called function; an EXE signed in the kernel's role and a KRN signed in the program's are each refused; every number in a manifest or a RELOCS section is bounded before it is used; no panic on any input |
+| Performance constraints | None on a running system: nothing reads an EXE at run time until TASKS item 245. The kernel's verification gains one comparison for each key the loader trusts, once a boot |
+| Acceptance | The tests and the planted faults above. Met at `9e641974`. The quick gates ran on this entry's commit, and `cargo xtask check` and `boot-test` run before the hand-over, which gives their results: `check` must fail in the two parsers' comparison alone, until TASKS item 241 is in the same tree |
+
+### 241. The second parser's side of role 6 and the program profile (ONBF errata EX2 to EX7; owner items 447, 448 and 452; with TASKS item 238)
+
+Built by lane D on `claude/b16-lane-d-t241` on 2026-12-04, on batch 17's head `3a3c4025`, from `tests/onbf-nversion/VERDICT.md` version 2 and `READINGS.md` A33 to A36 as ruled at `207fb32d`. The records are on `claude/b18-lane-d-t241`, one commit on the code's tip `5058efc8`. In TASKS item 164's clean room: nothing of TASKS item 238, the first parser's half, reached this session but the comparison's output and the paths of a merge. An independent AI review read `a7772b9a` and `2092f8fb`, and its points are in `51f5e111`. **No person has reviewed it.**
+
+**The contract and its rulings,** in the coordination notes (`t241-contract.md`, accepted 2026-12-03): Q1, Q2 and Q5 are owner item 452 (errata EX4 to EX6); EX7 records reading A36; U2 and U3 no longer cover an EXE (Q3); a parser refuses neither of Q6's cases; the specification's text is ruled at `471df059`.
+
+**What changed in `onbf-second`** (`a7772b9a`, `51f5e111`):
+- **An EXE holds MANIFEST, SEGMENT, RELOCS and MERKLE alone** (EX3). The six kinds whose bytes are not defined, and EXPORTS, are refused as "not supported".
+- **Its manifest holds keys 0 to 8** (EX3, EX6). Keys 9, 10 and 11 are refused as "not supported", and keys 0 to 5 are checked by the code that checks a kernel's.
+- **`build_id` and `entry` are checked against its SEGMENTs** (EX5), and no SEGMENT may end past `image_span` (X4).
+- **A signature entry may have role 6, with suite 2** (EX2, EX4).
+- **61 host tests,** against 51 at TASKS item 191, one at least for each rule.
+
+**What changed in the comparison** (`2092f8fb` to `5058efc8`):
+- **`compare/src/program.rs`, new:** 24 EXE images and 64 manifests, one for each rule that EX3 to EX7 give an EXE, each with the verdict it is for, which a test checks. The sweeps flip and cut them as they do the others, and sign every image in role 6, in role 6 with the wrong suite or statement, and in role 7.
+- **Relocations:** VERDICT.md §3.3 no longer excuses an EXE's, so 14 images break each rule of theirs once, with both bounds of the bitmap and of a slot's place. Three of these forms were missing for a KRN too (`be0cbaf1`).
+- **`exe` and `a1-exe-build-id`** held sections that an EXE may not have any more, so a LIB holds them now.
+- **The fuzz seeds are counted,** 36 with TASKS item 238's four program images, so that one that goes missing fails the run (`bacda48d`).
+- **`known-disagreements` loses D164-5 and D164-8 to D164-12** (`3d659846`), which TASKS items 182, 189 and 190 settle in the first parser. A cause that the list names and that does not occur fails the run, and so does one that occurs and is not named.
+- **The minimums** are about a quarter of what the trial merge reached on 2026-12-04 (`5058efc8`).
+- 15 host tests of the comparison.
+
+**The review's points,** all taken: EXPORTS in an EXE is "not supported", as EX3 says; new probes of `toolchain` and `cet` in an EXE's and a KRN's manifest (an unknown or extension key in `toolchain`, a commit of 39 or 41 digits, an empty `llvm`, a digest of 31 bytes); an EXE with a SEGMENT its parent's tree covers, with a right and a wrong build ID; comments that said too much, and two wrong section numbers of VERDICT.md. It found no wrong verdict.
+
+**The trial merges** (the contract's step 4). Each is a scratch worktree, never pushed. git merged the branches by hash; this session read only the command's output, the paths of a conflict (there was none) and the comparison's output.
+
+| Trial | Fast | Full |
+|---|---|---|
+| With TASKS item 238 alone (`3759114a`), 2026-12-04 | 369,220 inputs in 17.9 s: agreed, 724 disagreements, all listed | 3,622,110 inputs in 293.2 s: agreed, 105,897, all listed |
+| And TASKS items 182, 189 and 190 (`58dcb8b2`), 2026-12-04 | 373,984 inputs in 17.8 s: agreed, 133, all listed | 3,831,020 inputs in 296.1 s: agreed, 17,262, all listed |
+| **The final run:** `5058efc8` with both and `main` at `136db4c2`, tree `5ccf1a1c` (head `d9ae6781`), 2026-12-05 | 373,984 inputs in 18.2 s: agreed, 133, all listed | 3,831,020 inputs in 295.9 s, at 304 MiB resident: agreed, 17,262, all listed |
+
+The final run was one turn under `cargo xtask exclusive` on the development Mac, on mains power, on 2026-12-05 from 04:24:43Z to 04:36:49Z. `onbf-second`'s 61 host tests and the comparison's 15 passed. Both forms agreed: every disagreement was under D164-1 (13,603 at the full level), D164-2 (2,461) or D164-3 (1,198), none of the six removed causes occurred, and every minimum was met. `--self`, the second side against itself, agreed with no disagreement: 373,984 inputs in 8.3 s, and 3,831,020 in 360.9 s. `main`'s head changed the five images that the build makes, so a few counts differ from the trial of 2026-12-04, while the totals are the same.
+
+- **D164-1, D164-2 and D164-3 stay,** for the first side's items. At the fast level none of them covers a program image. At the full level D164-2 covers one, `corpus/made/exe-0001.onbf`, among its 2,461: TASKS item 180's rule, for an EXE.
+- **What TASKS item 164 listed as not compared is still not compared:** U1, and U2 and U3 for every profile but an EXE.
+
+**Controls,** run by `controls.py` in turn E on 2026-12-04, on an export of `3d659846`, never committed. The export as it was passed. Each of 36 plants, one at a time, made exactly the tests named for it fail, and no other: the kinds of section an EXE may not hold, EXPORTS among them; role 6 refused, role 7 taken, and role 6 with suite 1; the reserved keys, key 12, and the extension keys of `stack`, `toolchain` and `cet`; each bound of the sizes, `image_span`, `reserve` and `commit`; `major` and `minor` past a u16; EX7's probes (`ibt`, an unknown processor feature, a commit of 39 or 41 digits, `llvm`'s and `rustc`'s text, a digest of another length); EX5's `build_id`; X1, X2 and X4; the rendered `stack` and `abi`; and U2 and U3 put back over an EXE. `5058efc8` changes only the minimums, so they stand for it.
+
+**Records.**
+- **`VERDICT.md` version 2 and `READINGS.md` A33 to A36,** ruled at `207fb32d` before the code.
+- **`SOURCE_PROVENANCE.md`:** the rows of `onbf-second` and `onbf-nversion` name this item, its specification and its tests.
+- **Requirements rows:** none changes. H-14, the `.ose` row, is TASKS item 238's.
+
+**Gates,** on the records' commit: the quick gates, all 27 with rc 0, on the records' commit. No `boot-test`: no kernel, loader or boot code changed.
+
+**The clean room** of TASKS item 164 held: no file of `tests/onbf-nversion/first`, `runtime/onbf`, `security/crypto`, the loader or the kernel was opened.
+
+**Limits.**
+- **No signature is verified in this comparison** (B7), so it shows nothing of ML-DSA's context in role 6. TASKS item 238's tests have to.
+- **The contents of the kinds that EX3 refuses in an EXE** have no byte layout, and stay out of scope.
+- **This lands with TASKS items 238, 182, 189 and 190, and only with them.** On this branch alone the comparison fails: 32 fuzz seeds where 36 are counted, and six causes listed that do not occur.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 241 |
+| Objective | `onbf-second` accepts and refuses an EXE image, and a signature in role 6, exactly as errata EX2 to EX7 say, and the comparison reaches every rule |
+| Source ownership | `tests/onbf-nversion/second`, `tests/onbf-nversion/compare`, `known-disagreements`, `VERDICT.md`, `READINGS.md` |
+| Architecture contract | ADR-0001; ONBF §13 item 6; errata EX2 to EX7 (owner items 447, 448 and 452); TASKS item 164's clean room. No ABI or format change of its own |
+| Security invariants | Host-only test equipment, `#![forbid(unsafe_code)]`, ONBF §12's parser lints |
+| Performance constraints | The fast form inside `check`; the full form in CI's job |
+| Acceptance | The comparison agrees on a merge with TASKS items 238, 182, 189 and 190, with every disagreement listed and every listed cause seen; every control fails its own tests; the gates pass. Met, in the scope above |
+
+### 182, 189 and 190. The parser's rules from §6.1 and six readings (owner items 395, 398, 401 to 403 and 405; ONBF §6.1, errata A11, A21, A25, A27, A28 and A30)
+
+Built by lane C on `claude/b17-lane-c-t189` on 2026-12-03, on TASKS item 238's tip (`3759114a`), as one piece. **It lands after 238 with 241, and before 245,** because the boot loader then reads a program's file from a disk with this parser.
+
+**What `onbf-format` refuses now, in every mode.**
+
+| Rule | Refusal | Before |
+|---|---|---|
+| An EXE, LIB or KRN image with no SEGMENT (§6.1; A11) | `NoSegment` | A kernel's entry point then lay in no code, which the manifest's check refused. An EXE's and a LIB's were taken |
+| MAPPABLE on any kind but SEGMENT and IMAGE_FS (A21) | `MappableNotAllowed` | Refused on DWARF and MERKLE alone |
+| A second section of any of A25's nine kinds | `Repeated` | Taken |
+| A compressed section that stores no bytes (A27) | `EmptySection` | Taken |
+| A signature entry that carries a certificate chain, in any role (V1; A28) | `ChainNotSupported` | `onbf-verify` refused it in the one entry it used. The parser took up to four certificates |
+| A statement whose `profile` is none of §1's eight (A30) | `Field`, key 1 of the statement | Taken, and refused where the block was bound to its image |
+
+- **A chain is still "not supported" and not "malformed".** The refusal moved from the verifier to the parser, and the verifier gives it the same name, so the boot loader's line is the same. A chain in any entry now refuses the block, where before only the used entry's did.
+- **Three public names are gone:** `Entry::chain`, `Entry::chain_len` and `MAX_CHAIN`. Nothing can read a chain until OKC validation exists, and then it comes back with its verifier.
+- **No image that ORIGINS writes is refused.** The kernel's image at `5b2b485f` is the same 2,392,432 bytes as at `3759114a` (SHA-256 `c9920acf3d0dbd8c5211b04e2e44aa8494f4ad5a7e3f063f5ec59198885a2e03`, from the reproducible-build gate), and the boot loader takes it and its signature block in every boot.
+
+**Tests.** `onbf-format` 75, `onbf-verify` 20, `onbf-merkle` 21, `onbf-pack` 143 and 15, `onbf-first` 23, `origin-boot-uefi` 125 and the fuzz harness 109, all passed, at `9efb0d48`; `onbf-format` again at `5b2b485f`.
+- **Each rule has host tests** with both sides of its bound: every profile, all nine kinds with and without another section between the two, all thirteen kinds that are never mapped, all six roles, and the numbers that are a profile's only in their low 8, 16 or 32 bits.
+- **24 malicious cases** for the container's rules, at the end of the list, so that the older files keep their numbers. The generators wrote them in `1110c1c0`, with the signature blocks of the comparison's corpus (none has a chain or an unknown profile any more) and 13 fuzz seeds.
+- **The soaks** judge each rule from the specification: the container's model counts segments and kinds from the bytes, and the signature block's model has no chain. Both must reach every refusal.
+- **The comparison's first side** plants a chain and three wrong profiles in each image's block, and each is refused at `sigblock` in both modes.
+- **The fuzz targets' judges** know the six rules, and a new test runs the malicious corpus through them. The signature writer makes an empty chain in 31 of 32 entries, where two thirds of its entries had one, which no reader takes now.
+
+**Planted faults.** 59, each one change of the parser or the verifier, followed by a crate's tests: each rule left out, and its bound moved where it has one; each of A25's nine kinds let repeat; A28 in one role or one entry alone; A30 read from the low 8, 16 or 32 bits; and each rule left out with the fixed tests set aside, so that the soaks, the first side and the fuzz judges each had to see it. At `9efb0d48` 58 were caught. **One was not:** with A27 left out, the fixed test and the malicious case failed, but the image soak passed, because none of its 12,000 images was wrong in that alone. It makes such a section now (`5b2b485f`) and counts A27's refusal apart from C14's, so that it fails if it never reaches it: 60 cases of 12,000. The soaks' eight faults were planted again there, and all eight were caught. The image soak reaches A25's refusal in only 2 cases of 12,000, so A25 rests on its fixed tests and its nine malicious cases.
+
+**Review.** An independent AI reviewer read `a058030b` with the rules and the properties, inside the clean room, and ran nothing. **It found no defect in the parser or the verifier,** and two blocking faults in the tests, which the first run would have shown too. All are answered in `004facc2`. No person has reviewed it.
+
+| Finding | Answer |
+|---|---|
+| **B1 (blocking).** The boot loader's test image was a kernel image with no SEGMENT, so five of its tests no longer parsed it | It has one: a page of zero-filled memory. The signed digest is the fixture's, as before |
+| **B2 (blocking).** The block at exactly 1 MiB held a text longer than OCBOR-1's 64 KiB, so it was refused for that | It is eight entries whose `id`s and `version`s are as long as a text may be |
+| **S1.** The soak's block over 1 MiB had the same fault, and it hid: the size is checked first | Built the same way, exactly at the limit and one byte over. The answer's first form was wrong too: both tests' blocks came out two bytes short, because CBOR gives a text of 64 KiB two bytes more of length than a shorter one. The first run found it (`9efb0d48`). Planted faults move the limit by one byte each way |
+| **L1.** The corpus is not in `a058030b` | It is in `1110c1c0`, written by the generators |
+| **M1, M2, M6, M7, M8.** Comments that said too much or too little. M8, on an unknown kind, is older than this change (errata C13 refuses every one) | Put right. A table with two hash-block sections is a test of its own now |
+| **M3.** The fuzz writer's "other profile" was any number, which A30 now refuses in the parser, so the verifier was rarely reached with another real profile | It is one of the eight in seven draws of eight |
+| **M4.** No fixed test mapped an IMAGE_FS in DRV, with hash blocks, or under a verified parent; the soak took two refusals at their word | All three are tests, in both profiles. The soak checks from the bytes that a section refused for MAPPABLE has it and may not, and that an empty one is empty |
+| **M4, the last part.** No standing test shows that the fuzz judges' new assertions fail on a bad image | Nothing but the parser makes the `Image` that they judge. The planted faults show it: with a rule left out of the parser, the judge fails on the malicious corpus |
+| **M5.** `ChainNotSupported` is also given for an array that could never be a chain | By design, since nothing reads what it holds. Its documentation says so |
+| **M9.** Two refusals that no parsed kernel image can reach now: the packer's "at least one SEGMENT" and the loader's `NoSegments` | Kept. Neither trusts that another crate's parser ran first |
+
+**`known-disagreements` should lose D164-5 and D164-8 to D164-12.** That file is lane D's, and so is the comparison. This session read neither, nor the second parser (the clean room).
+
+**Limits.**
+- **Host tests and the boot tests only.** The kernel's image is the one image that a boot reads with this parser.
+- **Kani's proofs** cover `SectionEntry::parse` for panics and §4.3's flags. They state nothing about the new rules. They were not run on this change: CI's jobs run them.
+- **A21 leaves one question:** whether an IMAGE_FS must be MAPPABLE is decided when IMAGE_FS is built.
+
+| Field | |
+|---|---|
+| Task ID | TASKS items 182, 189 and 190 |
+| Objective | `onbf-format` refuses at parse what six of the owner's readings, and §6.1, say that no image or block may hold |
+| Source ownership | `runtime/onbf/format/`, `runtime/onbf/verify/`, `tests/onbf-nversion/first/` and the corpus's generated files, `tests/fuzz/harness/` and its seeds |
+| Architecture contract | ONBF §4.3, §4.4, §6.1 and §7.1 with errata V1, A11, A21, A25, A27, A28 and A30; VERDICT.md's E4, E5, T2, T3 and §4.3 |
+| Specifications | ONBF itself |
+| Required dependencies | TASKS item 238, whose tests and first side it builds on |
+| Security invariants | A chain that nobody can verify never passes a parser; a table has one meaning for each kind of which a reader takes the first; nothing but segments and filesystem images is ever mapped; no panic on any input |
+| Performance constraints | One comparison for each section and each entry, once a boot. No measurable cost, and none on a running system |
+| Acceptance | Each rule's host test, malicious case (the container's rules) and planted faults. The kernel's image has the same bytes and still boots. The gates ran at `5b2b485f`, the last commit with code: `boot-test` passed, 11 of 11. `check` passed every step before its last, the comparison of the two parsers, which fails until TASKS item 241 is merged. TASKS item 245's part 1 (`58d5cf84`) was merged on top without a conflict, in a copy that is not kept: the crates' tests, the loader's 135, the kernel's 665 and the eight boots of a wrong program passed there |
+
+### 245, part 1. A3: the first program's image from the boot loader, and the Code Integrity Table (ADR-0002 Amendment 8; CL68)
+
+Built by lane C on `claude/b16-lane-c-t245` on 2026-12-03, on TASKS item 238's branch. The contract was ruled that day, and it cut the item in two: **part 2, the mapping rule of ADR-0005 K6, is built with TASKS item 244,** which makes the sealed objects that the rule acts on. Part 1 maps nothing and starts nothing. **No person has reviewed it.**
+
+**What there is now.**
+- **The boot loader reads `\EFI\ORIGIN\FIRST.OSE`** after it has verified the kernel. It judges the size the file states before it allocates anything, clears what follows the file in its last page, and verifies the image: the container, the profile, the content digest, the signature in the role `origin-boot-program`, the manifest, every section, `build_id`, and the pages that may be executable. Then it hashes each page of the file. **Nothing that is wrong with the file stops the boot** (F3): one line says why, and an image that is newer than the system is said apart from one that is bad.
+- **An unsigned program is refused in developer mode too.** Developer mode is for an unsigned kernel.
+- **Boot information 0.9** hands the kernel up to eight `CitRoot` entries, 96 bytes each: the root, the file, its page hashes, and the range that may be executable. It has one field more than F4 lists, the number of page hashes, so that F4's check of their length has something to check.
+- **The kernel checks each entry's shape** before it reads anything the entry names: nine reasons to refuse one, with every sum and product checked. No entry may lie on what the kernel runs on, whatever the memory map says of it: its image, its stack, the boot information, the loader's secret, the root of its page tables, and the frames the other processors start from. A bad entry is refused with one line, and the boot goes on.
+- **The Code Integrity Table** (`framekernel/src/cit.rs`) is made once, from the boot information alone, and has no way to add to it (F5). The kernel computes each root again from the page hashes and refuses an entry where they differ. So a root in the table is the root of the hashes beside it. It also hashes the image's first and last page, so it knows that the image lies where the entry says, at both ends. Each page is checked the first time a sealed mapping fills it (K6, TASKS item 244). **The kernel links `onbf-merkle` for this,** which the unsafe gate's table of layers now allows and whose files it now scans. The crate hashes and parses nothing, and forbids `unsafe`. The parser stays out of the kernel.
+- **F4's rule for the executable pages is in `onbf-format`,** and the packer and the loader call the same function. It also refuses a segment that takes more memory than its pages in the file. It is no part of the parser's verdict, so VERDICT.md does not change.
+- **Every boot medium that a boot test starts from has a program on it:** the first carried program, packed as a program and signed in memory with the second test key. Nothing starts it. The first real one is TASKS item 248's. **The package a tester downloads (TASKS item 253) has none yet,** so a boot from it says that there is no program, and goes on. The package must be the same bytes from every host, and this signature is made with random ones. **For TASKS item 248:** the package then carries the first program too, signed with fixed bytes in the random ones' place, as it signs the kernel (`FixedHedge` in `xtask`'s `package.rs`).
+
+**One thing the contract had wrong.** It said that the kernel never uses the loader's memory. It does: once every processor has left the firmware's code, the kernel takes that memory over and hands it out. The image and its hashes lie there. So the frame allocator now keeps the frames of every accepted entry, from the same step that takes the rest: no call hands one out, and freeing one is refused. The table asks it, and refuses an entry that it does not keep. F4's words stay as they are.
+
+**How much that keeps:** an image of 16 MiB, the most an entry may name, is 4,096 frames and its page hashes are 32 more. So the one program the loader reads keeps at most 4,128 frames (16.1 MiB), and the carried one keeps 13. A full table of eight such images would keep 33,024 (129 MiB), and no loader makes one.
+
+**Three differences from the contract,** which the coordinating session accepted on 2026-12-03: the kept frames, which are the sealed pages of TASKS item 244; the number of page hashes in `CitRoot`; and the refusal of an executable segment that takes more memory than its pages in the file. `onbf-pack` never writes such a segment: it refuses the linker's output that has one (`Error::ExecutableMemory`), and its check of what it wrote refuses the image too. Both have a test. The hash of the first and last page at boot was accepted with them.
+
+**It is no new boot proof** (ADR-0013 is unchanged). An entry that fails is refused and the boot goes on, so no proof can fail for it.
+
+**The boots.** The ordinary boot now holds the loader's line and the kernel's against the image itself: its length, its root, its pages, and which of them may be executable. `boot-test` has eight more boots, and `boot-matrix` none: no file; a file of 16 MiB and one byte; a file that is no image; a kernel, a program in the kernel's role and a changed program, each in the program's place; a program, and a kernel in the program's role, each in the kernel's place. The first six go on to the kernel, which says that its table is empty. The last two stop in the loader, as any bad kernel does. They add about 34 seconds (six boots of 4.9 seconds and two of 2.1). CI's job `boot-software-cpu` runs `boot-matrix`, so it has one more step that runs these eight. The workflow's permissions did not change.
+
+**The two images with a wrong role** have good signatures, so something must be able to make them: `onbf_pack::sign::sign_to_be_refused`, behind a feature that is off by default. It signs with the two TEST-ONLY keys of `boot/uefi/trust` and refuses every other key, so it can make nothing that a loader without those keys accepts.
+
+**Tests.** `onbf-merkle` 23, `onbf-format` 70, `onbf-pack` 144 and 15, `origin-boot-info` 20, `origin-boot-uefi` 135, `origin-frame` 411 and the kernel's library 665. All pass, and Clippy is clean, for the kernel's own target too. `xtask`'s own tests pass, the provenance table's with them once these records are in.
+- **The loader's tests build their images themselves,** with a small writer of their own and the two test keys, so that each refusal has an image that is wrong in one place and well signed.
+- **The first run** failed in three places. The version constants were not generated again after `origin-version.toml` said 0.9. One loader test asked the signer for an image that the signer refuses too. And a second function repeated a line that a Kani control plants in, which a test of `xtask` found.
+- **The first `cargo xtask check`** failed in the no-panic check: the words of the entries' refusals were in `origin-boot-info`, whose release object may hold no formatting code. They are in the kernel's `cit.rs` now, with a test of each, and the check of an entry did not change.
+
+**Planted faults** (at `ea9aa27d`; after it only the unsafe gate's table of layers changed, and the place of the refusals' words, which `bc80b946` moved to the kernel without a change to a rule): 60, each in one or two places of the code, each followed by its crate's own tests. **All 60 were caught.** Two were written badly at first, one that did not compile and one that changed nothing the parser did not refuse already; both were written again. They are: each rule on an entry and on the list left out, or its bound moved by one; each of the kernel's own memories left out of the comparison; the size judged after the allocation, or not at all; the file's tail not cleared; a short file taken; the result of the signature, the profile, the content digest, the sections, the manifest and `build_id` each not looked at; F4's rules on the executable pages; the two halves of the Merkle change; the root not computed again; the first and the last page not checked; the kept memory handed out, kept in part, or more of it than can be kept; a phase left out of the stack's measurement; and a key that is not a test key taken for a refused image.
+
+**Three more were planted in a boot,** and each made `boot-test` fail: the frames not kept ("image 0 is refused: its memory was not kept"), one executable page too many (the kernel's line says 4 where the file has 3), and the image handed over a page off ("page 0 is not what its hash says").
+
+**Review.** One independent AI reviewer read the loader's part, the boot information, the kernel's and the build tool's, with the contract and not the author's reasoning. It found no memory-safety fault and no way for a bad image to be listed. Its findings and the answers:
+1. **The stack measurement dropped the loader's new phase:** the loader printed seven, and the tool read six. Fixed, and a boot with a phase the tool does not know is refused.
+2. **The wrong-image boots ran in `boot-matrix` too,** against the ruling. Fixed, with the step in CI that runs them.
+3. **The line with the ticks is in every loader,** where the contract said a measurement build only. It stays, as the coordinating session ruled on 2026-12-03 in place of those words: CI's boots under KVM then give CL68's figures on every run, as CL46's table walk does. It is one line, only after the program has verified, with ticks and no address, and it times the check of a public signature over a public file.
+4. **Nothing read the image at the address the entry names.** Fixed: the kernel hashes its first and last page.
+5. **A manifest of a newer schema was called bad and not "not supported".** Fixed.
+6. **"Kept for good" was a step and not a rule:** freeing a kept frame was possible. Fixed: the frame allocator holds the ranges.
+7. **The table asked whether the frames were free at that moment,** which says less than that they are kept. Fixed: it asks the allocator for that.
+8. **An entry was not compared with the kernel's own image, stack and boot information,** only with the memory map's kinds. Fixed, with a test for each.
+9. **The boot with a changed program took any refusal.** Fixed: it expects the changed section, by its number.
+10. **`sign_to_be_refused` asked the signer for its key twice,** so the key it checked need not be the one it signed with. Fixed. The loader's own tests turn its feature on too, as a dependency for tests.
+11. **A comment gave a wrong order.** Fixed.
+
+**The allocator's Kani proofs** (2026-12-04, after the review). Commit `bc940486` gave the frame allocator its kept ranges and left its proofs alone, so `cargo kani` no longer compiled `origin-frame`, nor `framekernel`, which is built on it (error E0063). Lane A found it. No gate here had: `kani-gate` reads the proofs' text, and nothing but Kani builds with `cfg(kani)`. The coordinating session's rule since then: a piece that changes a type or a function in a crate with Kani proofs runs one harness of that crate before its hand-over.
+- **What the proofs say now.** A kept frame is not the allocator's. Every state they start from has 0, 1 or 2 kept ranges of any base and size, which is what one image and its page hashes take. Every step but `reclaim_except` leaves the kept ranges as they were.
+- **Three new harnesses:**
+  - `reclaim_except` keeps its ranges and frees exactly the other frames of the kind (8 frames);
+  - given more ranges than there is room for, it changes nothing (one fixed frame: other maps are left to the host test `more_ranges_than_can_be_kept_take_nothing_over`);
+  - `allocatable` names exactly the frames the specification calls owned (64 frames).
+- **They were too dear at first.** One control took 37 minutes and 12.9 GB, and the proof of `reclaim_except` had not finished after 16 minutes, at 31 GB. Kani drew how many ranges are kept, and its solver then unrolls the walk over that list to the bound for every frame. So the two harnesses that take regions over now put a stand-in in `allocatable`'s place. Its answer is Kani's own for each frame, and the proved one at the frame they look at. That covers the real function, by the third harness.
+- **Five new controls,** each caught: a kept frame given out (found by `free`'s harness and by `allocatable`'s), the ranges not recorded, the ranges recorded only after the frames were freed, `keeps` without the range's start, and the ranges past the room dropped. Eight harnesses ran with all of their controls, old and new, and each control was caught: the three new ones, `reclaim`, `free_run`, `new`'s two and `free` over one word. For the other eight of the file the proof ran and its controls did not. CI runs them.
+- **What it costs:** no proof takes over 298 s and no control that ran over 199 s, and the highest peak is 6.9 GB, in a control of `new`, where CI allows 15 minutes and 8 GB. The job `origin-frame-frames` took 3,343 s on this Mac (TASKS item 177). With the new times, and the controls that did not run again scaled by their proofs, it takes about 3,860 s. So CI's 72.8 minutes become about 84, of the 120 a job may take. **That is inferred and not measured: CI has not run it yet.**
+- **What `reclaim_except` asks of its caller,** found here and now in its documentation: to keep only frames that are in use. A free one would be kept and free at once. The kernel's one call keeps ranges inside the loader's regions, before anything takes those over, so the code does not change.
+- **The other crates with proofs** compile at this commit too: one harness each of `framekernel`, `onbf-format`, `origin-paging` and `origin-frame`'s heap ran and verified.
+
+**Cost** (CL68). The loader prints its ticks in every boot, and the kernel its time. Under QEMU 11.1.3's software processor on the development Mac, with a time-stamp counter of 1,000 MHz:
+
+| | The carried program, 45,887 bytes | An image near the bound, 16,732,937 bytes |
+|---|--:|--:|
+| Read | 200,000 to 238,000 ticks | 62,975,000 to 65,820,000 |
+| Verified | 4,943,000 to 5,337,000 | 531,862,000 to 537,812,000 |
+| Its pages hashed | 1,479,000 to 1,508,000 | 270,422,000 to 273,735,000 |
+| The kernel's check and table | 1,368 to 1,620 µs | 4,726 to 5,160 µs |
+
+The large image came from a test and a change to the build tool that were taken back, and three boots ran with it. So a program at the bound costs a boot about 0.87 s there, and a small one about 7 ms. **No figure from a processor:** CI's boots under KVM print the line, and none has run on this branch.
+
+**The loader's stack** is measured in seven phases now, since a second verification runs (`cargo xtask stack-depth`, twelve boots): reading, verifying and hashing the program is now the deepest phase, with 20,960 to 21,320 bytes of the 131,072 that UEFI promises (16.3%). Verifying the signed kernel takes 20,144 to 21,176. The bench loaders read no program: at most 7,320 bytes.
+
+**Limits.**
+- **Nothing is mapped or started from the image.** That is part 2 and TASKS items 244 to 248.
+- **The comparison of the two parsers does not run the loader's reading of a program.** It runs `onbf-format`, `onbf-verify` and the two rules the loader adds.
+- **The trust store's second key is a test key.** A build without test keys trusts no key for a program, so it has no program until the release keys exist.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 245, part 1 (A3 of the path to the first program) |
+| Objective | The kernel knows which image the boot loader verified, and the root each of its pages is checked against |
+| Source ownership | `boot/uefi/` (`file.rs`, `image.rs`, `program.rs`, `trust.rs`, `trust/`, `main.rs`), `boot/info/`, `framekernel/src/cit.rs`, `framekernel/frame/src/` (`early.rs`, `frames.rs`, `memory.rs`), `runtime/onbf/format/src/execute.rs`, `runtime/onbf/merkle/src/tree.rs`, `developer-tools/onbf-pack/src/sign.rs`, `developer-tools/xtask/src/first_program.rs` |
+| Architecture contract | ADR-0002 Amendment 8, F1 to F5; ADR-0005 K6's table; ONBF §4.6 and §8.2; errata EX1 to EX7 |
+| Specifications | UEFI 2.11 §13.5 (file protocol) and §7.2 (memory), as the loader used them already; FIPS 180-4 |
+| Required dependencies | TASKS item 238, whose branch it is built on |
+| Security invariants | Nothing beyond the header and the section table is read before the signature verifies; the role and the profile come from the called function; every address, length and count is checked before it is used; what the table names is never handed out; nothing adds to the table |
+| Performance constraints | CL68: once a boot |
+| Acceptance | The tests, the planted faults and the boots above. The tests and the planted faults ran at `ea9aa27d`. The branch was then put on TASKS item 238's last commit, which changed documents only. The gates ran at `bc80b946`: `boot-test` passed, 19 of 19, and so did the whole `boot-matrix`, which a first run had not finished because the Mac slept during a boot. `check` passed every step before its last, the comparison of the two parsers, which fails until TASKS item 241 is merged. Batch 16 (`11674918`, with TASKS items 253 and 256) was merged in after that; the quick gates and the host tests it touches ran on the merge. Then batch 17's base (`3a3c4025`, with TASKS items 239, 240 and 255) was merged in: the quick gates ran on that merge, and the boots, the matrix and the host tests run on it once, before the landing. The developer alpha's boot checks the image's two lines too, since its medium has the program on it |
+
+### 244, with part 2 of 245. A2: sealed memory objects, and the mapping rule (ADR-0005 K5 and K6; CL66)
+
+Built by lane A on `claude/b17-lane-a-t244` on 2026-12-04, on TASKS item 245 part 1's branch (`ef836a0f`), which has batch 17 merged with the display, the first frame and the alpha's screens. That branch's later commit `db4d0bb3`, its allocator's Kani proofs, is merged, and so is `main` with batch 17 (`24071ccd`), at `d00bedc5`. The contract is `t244-contract.md` in the coordination notes, with the coordinating session's rulings at its end. One AI reviewer independent of the author read the draft (`REVIEW_T244_2026-12-04.md`). **No person has reviewed it.** It is on TASKS item 225's list.
+
+**What it does.** A program can hold a memory object that is the image the boot loader verified. It maps it, and each page is compared with its hash the first time something touches it. A page that is not what its hash says is not given to the program: the kernel says so in one line, and the thread ends with an ending of its own. And a mapping may be executed in one case alone: it is of such an object, the handle has the right, the Code Integrity Table lists the image, and the pages are in the run the table gives. Until TASKS item 247 only the boot proof gets such a handle, and the names gate holds that.
+
+**What it changed.**
+- **The first page fault that a thread goes on after** (`framekernel/src/sealed.rs`, called from the hook for exceptions from ring 3 in `syscall.rs`). Until now a fault from ring 3 always ended the thread. Now a read or a fetch of a page that is not in, at an address of a sealed mapping, is served: look the page up, compare it, enter it, go back. The comparison runs with interrupts on, on the thread's own kernel stack, with no lock held. Every other fault ends the thread as before.
+- **The framework's sealed images** (`origin_frame::sealed`). A `SealedImage` is made only from what the framework read of the boot loader's list, and only if the frame allocator keeps that memory. `map_sealed` makes the records and the page tables and enters no page, so a touch allocates nothing and cannot fail for want of memory. `sealed_at` and `enter_sealed` are the two halves of a touch, and the second asks again whether the same image, page and address are still mapped there.
+- **Two bits for each page of an image:** found right, and found wrong. A page is compared once, or once for each touch that finds it unmarked at the same moment. A page found wrong is named once and not hashed again.
+- **`copy_in`,** the one way a system call reads its caller's memory, enters missing pages as a touch does. Without that, a program's first message out of its read-only data would be refused.
+- **The mapping rule** (`mapping.rs`): `execute` as above; a sealed image is never mapped writable; `memory_protect` takes `execute` away and never gives it. Each refusal is `access_denied`, and `write` with `execute` stays `invalid_args`.
+- **The interface:** `origin.kernel` 0.9, with the role `image` (7) and the constant `sealed_image_rights`. It has no new call. TASKS item 246's calls join 0.9 if no release carries it by then, and the text says so.
+- **The boot proof "sealed image",** class Withdraw; the kernel has 85 with it. ADR-0013's table has what it checks. If it fails, the table lists nothing for the rest of that boot, so no image is mapped executable.
+- **The names gate** holds the eight names that make, map, enter or mark a sealed image to the files that may use them, in one table with the display's two.
+
+**What the author decided,** since the contract left it open:
+- The comparison is remembered for the image and not for the mapping, so a second mapping hashes nothing.
+- A page found wrong is remembered too. The reviewer found that one bad page could otherwise make a line for each thread that touches it.
+- The refusals are asked in this order: what is never allowed, the handle's rights, the range in the object, the listed run, what the kind offers, the place. So a refusal says nothing about the table to who lacks the right.
+- The proof makes four images of its own from the boot loader's, with a constructor that takes another list of hashes. That constructor is the proof's alone, and the names gate holds it. The image is never written to.
+- The medium's program has 12 pages. So 12 are read, 8 are timed, and 8 are unmapped while they are compared.
+
+**Two processors that touch one page at the same time** may both hash it. One enters it and the other finds it there, which is an answer of its own and no failure. `sealedpage.rs` has a model of the steps, run on the host in every order: two touches, an unmap, a map of something else at the same address, and a loss of `execute`. In a boot, two threads on two processors have the kernel read one page while it is mapped and unmapped 64 times, and eight pages are unmapped while each is being compared.
+
+**The callers of `copy_in`,** for the coordinating session's second condition. All are in `framekernel/src/syscall.rs`. Each runs with interrupts on and holds no lock, copies before the call has any effect, and returns the error. So no call that fails there has done anything, and the thread ends only once the call has returned and given back what it held (`after_failure`).
+
+| Caller | What it copies | What has happened before it |
+|---|---|---|
+| `debug_write` | The text | Nothing is printed |
+| `channel_write` | The bytes | A heap buffer, dropped on failure |
+| `channel_write` | The list of handles | The same; no handle has moved |
+| `channel_read` | The size word | No message was taken |
+| `copy_request`, for `memory_object_create` and `memory_map` | The size word | Nothing is made or mapped |
+| `copy_request`, the same | The rest of the request | The same |
+| `display_info` | The size word | The handle is not looked up yet |
+
+**Cost** (CL66). A page's first touch costs the exception, the look-up, SHA-256 over its 4,096 bytes with the comparison, and the entry in the tables. Its first touch in another mapping costs the same without the hashing, and later touches cost nothing. The proof prints the figures in every boot and judges none. Two kernel boots at `73c06ace` with nothing planted, 2 processors, under QEMU 11.1.3's software processor on the development Mac, each over 8 pages, with the proof's own loop in each figure:
+
+| | Boot 1 | Boot 2 |
+|---|--:|--:|
+| A page at its first touch | 75,750 ns | 77,875 ns |
+| At its first touch in a second mapping | 3,250 ns | 3,250 ns |
+| Once it is in | 500 ns | 625 ns |
+| The comparison alone, over 12 pages | 73,252 ns | 70,839 ns |
+
+In `boot-matrix` at `d00bedc5`, 52 boots came to the proof, on machines of 1 to 67 processors. A page's first touch took 72.9 to 277.8 µs, with a median of 76.2 µs. Ten boots had more than 100 µs, and each figure is the mean of only 8 pages. Why they had was not looked into. The comparison alone, timed a moment later, took 69.8 to 76.8 µs in all 52.
+
+So nearly all of a first touch is the hashing. The kernel hashes with ordinary instructions, since it runs without SIMD. A program of 256 KiB of which every page is touched would pay about 5 ms there, once. **No figure from a real processor exists,** and the KVM side is CI's.
+
+**The gates,** on 2026-12-04, on the development Mac, on AC power, each under the machine's lock. The last code is `d00bedc5`, the merge with `main`:
+- `boot-test`: 19 of 19 scenarios (done at 11:00 UTC), with 84 of 85 proofs in the kernel boot ("speculation controls" is QEMU's known one).
+- `boot-alpha`: passed (11:06 to 11:08 UTC).
+- `boot-matrix`: passed (11:09 to 11:56 UTC). "sealed image" passed in each of the 52 boots that came to it, four of them on one processor.
+- `check`: every step but its last, on a trial merge with TASKS item 241 (12:17 to 12:36 UTC). The last step compares the two ONBF parsers, and there it had 592 disagreements that are not on its list of known ones. Item 241 took their six kinds off that list, since items 182, 189 and 190 add those rules to the first parser. With their branch (`58dcb8b2`) merged too, the comparison, run alone, agreed: 133 disagreements, each on the list (12:52 UTC). Nobody keeps either trial merge. **So `check` passes whole only where 241, 182, 189 and 190 have landed beside this task.**
+
+**The first long turn, at `b8789743`, failed twice,** and each failure had one cause:
+- **`check` stopped at its last step,** the comparison of the two ONBF parsers, with 3,535 disagreements that are not on its list. This branch has TASKS item 238, and the second parser's answer to it is TASKS item 241, which this branch does not have. This task changed nothing in either parser.
+- **`boot-matrix` stopped at its first machine,** which has one processor: "sealed image failed". The fault was the proof's and not the kernel's. Its program read a page and ended, and only then did the kernel's thread run and unmap the page, in a process that was gone. Now the program waits until the kernel has unmapped it and says so (`10adea82`). Until then the proof had run on machines of 2 processors alone. Control C244-10, which plants the fault this part looks for, was run again with the repair and fails as it did. The repair had no reading by another reviewer.
+
+**On one processor the unmap is never first:** the thread that unmaps runs when the comparison is over. So the order that this part is made for needs a second processor. 48 of the matrix's 52 boots had it, 47 of them for all 8 pages. The proof prints the count and judges what is left in the tables, in either order.
+
+**The controls** (ADR-0013's table, C244-1 to C244-21, with C244-5b, 7b and 7c): 24 planted faults at `73c06ace`, one kernel boot each, after a boot without one that passed. Each failed its boot at the line it was planted for. Three had to be planted a second time: C244-12's first form left part of the framework's rule standing, and C244-20 and C244-21 first touched ordinary memory too, so that earlier proofs failed before this one began. The table says so.
+
+**The paths that must not change.** The kernel of the base (`ef836a0f`) and of `73c06ace`, both built in one tree, were compared instruction by instruction, with addresses masked. Identical: the scheduler's switch (`RunQueue::switch`, `resume`), its tick, yield, block, sleep, reschedule, exit, wake-up and reap, the system-call entry, the common entry of every exception, and the copy between user and kernel memory. `cpu::dispatch` has 437 instructions where it had 433: after its call of the hook for an exception from ring 3 it now tests whether the thread goes on, and the rest is the compiler's order of the same arms. So a fault at an address with no sealed record takes the path it took, with that test and, before the thread ends, the look-up that finds no record. What else differs is what this task changed: `memory_map`, `memory_protect` and the system calls' own function (700 instructions, 655 before).
+
+**Kani** (the pinned version, on the development Mac, 2026-12-04, 03:23 to 03:25 UTC). The seven harnesses of `framekernel/src/mapping/proofs.rs` that the mapping rule touches verified, each with every cover property satisfied, and each of their 17 controls was caught. The slowest, `check_every_request_on_a_sealed_object`, took 4.0 seconds, and none took more than 0.38 GB. It is new here: for every request on a sealed object, every size of it, every set of rights and every answer of the Code Integrity Table, `check` answers what the module's reference says. None is ever mapped to be written, and one is mapped executable only with the right and only for a listed image. Its controls are `sealed-object-written`, `unlisted-image-executes`, `listed-run-one-page-longer` and `listed-run-from-the-image-s-start`. It says nothing of the page faults, which are the boot proof's and the host model's. `mapping.rs` and its proofs have not changed since the revision that ran (`40407182`).
+
+**Found in TASKS item 245, part 1, on the way:** nothing of `origin-frame` or the kernel compiled under Kani at `ef836a0f`, since the proofs of the frame allocator did not name its two new fields for kept ranges. The run above is of a copy in which the two fields are zero. Lane C mended it the same day (`db4d0bb3`), and that commit is merged here. It changes no code that runs, and `mapping.rs`'s proofs use nothing of the allocator's. One harness of each of the two crates ran at the merge (`b8789743`, 06:20 to 06:24 UTC), which shows that both compile under Kani again: `check_every_request_on_a_sealed_object` with its 4 controls, and the allocator's `free_takes_back_only_what_was_handed_out_one_word` with its 3. Both verified, and each control was caught. The repair and the merge of `main` changed no code they prove.
+
+**Limits.**
+- **Nothing starts a program from an image yet.** The proof runs a `ret` in one. The calls are TASKS item 246's, and the role is given out by 247.
+- **What the check can find today is small.** The loader hashed the same memory moments before the kernel started, so a page that differs was changed in between. It means more once pages come from storage.
+- **A page is not checked again after it was found right** (T44 stays open).
+- **Who holds an image can time whether a page of it was compared before,** by anyone. Accepted by name: T49 of `THREAT_MODEL_ADDRESS_SPACES.md`.
+- **A bad page ends a thread and not its process.** For a process of one thread that is the same. K6's text says the process, and it has a dated note.
+- **The flush a map makes is still not priced** (TASKS item 239's entry). A touch never flushes.
+- **QEMU's software processor only.** The KVM side is CI's, and nothing has run on hardware.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 244, and TASKS item 245 part 2 (A2 and A3 of the path to the first program) |
+| Objective | A program can map the image the boot loader verified, each page checked at its first touch, and execute only what the Code Integrity Table lists |
+| Source ownership | `framekernel/frame/src/{sealed,sealedpage,userspace}.rs`, and the arm for exceptions from ring 3 in its `cpu.rs`; `framekernel/src/{sealed,mapping,memory_object,cit,syscall}.rs`; `framekernel/src/ipc_proof/{sealed_image,ready}.rs`; `sdk/interfaces/origin.kernel.oidl`; `developer-tools/xtask/src/listed_names.rs` |
+| Architecture contract | ADR-0005 K5, K6, K7 and K9; ADR-0002 F3 to F5; ONBF §8.2; owner item 447 |
+| Specifications | Intel SDM Vol. 3A and AMD64 APM Vol. 2, page-fault error codes and paging, as the framework used them already; FIPS 180-4 |
+| Required dependencies | TASKS items 238, 241 and 245 part 1 |
+| Security invariants | `THREAT_MODEL_ADDRESS_SPACES.md`, T45 to T49; `THREAT_MODEL_SYSCALLS.md`, E13 and Z9 |
+| Performance constraints | CL66: no bound yet. The switch, tick, wake-up and system-call entry paths are the same instruction for instruction |
+| Acceptance | The proof passes in the kernel boot, every control fails what it must, the gates pass. All of it holds under QEMU's software processor. The KVM side is accepted when CI's jobs on real processors pass |
+
+### 267. A start under KVM spends ten seconds on the timer's calibration (ADR-0013; CLAUDE.md §24, §68, §72)
+
+Built by lane A on `claude/b18-lane-a-t267` on 2026-12-05, on `main` at `59f9224d`. The contract and its ruling are `t267-contract.md` in the coordination notes. One AI reviewer independent of the author read the change (`REVIEW_T267_2026-12-05.md`); its answers had no second reading. **No person has reviewed it.** It is for TASKS item 225's list. **It closes TASKS item 113 too,** by commits `84f1c794` to `49f239e6`: what was measured before and after is below.
+
+**What went wrong.** The kernel measures its timer and its clock against the PIT (or the ACPI PM timer) in windows of 10 ms, until one is clean: its start, its end and its reading each known within 1/500 of it, which is 20 µs. Under KVM on GitHub's computers no window ever was, so every boot measured all 1,024 and then took the least disturbed.
+- **How often,** from this repository's own CI logs (25 jobs under KVM): 908 boots discarded all 1,024 windows. The machine without a PIT did so too, against the ACPI PM timer, in 20 of its 22 boots. That is at least 10 s of each boot.
+- **Why.** The end of a window holds two accesses to the PIT. An access takes about 14 µs there, and about 22 µs on the Granite Rapids computers. Both are worked out from how wide the RTC's edge is in the same logs (eight accesses), not measured. Two of them are longer than the 20 µs that a clean end allows. The windows were not disturbed: they were too short for what an access costs.
+- **What it did to the clock.** The TSC's rate, taken from the least disturbed window, was 343 to 2,500 ppm too low, always to one side, by the RTC's second (median 914 on AMD, 1,334 on Granite Rapids). That is inside the RTC second's 1 %.
+
+**What it does.** The windows come in a fixed order: eight of 10 ms, then one of 50 ms, and so on, until one is clean or the 10.24 s are used (632 short ones and 78 long ones). **What is clean has not changed:** 1/500 of the window, so 100 µs in a long one. A clean window's rates are as close at either length: the TSC's within 2,000 ppm, the APIC timer's from 2,000 ppm low to 4,000 ppm high. If none is clean, the least disturbed for its length is taken, and the RTC second, the timer's count and the ticks judge as before, with their limits unchanged. ADR-0013's note has the rule and its reasons.
+
+**How it is built.**
+- **The search is pure and tested on the host** (`framekernel/frame/src/apic.rs`): `calibrate` takes the schedule's next length, has it measured, and keeps the first clean window or the least disturbed. `framekernel/frame/src/timer.rs` only measures, against the PIT or the PM timer.
+- **The record says what was seen,** on a line of its own in every boot: the window taken with its length, its three widths and what a clean one allows, the least widths of all windows, and how many of each length in what time.
+- **`cargo xtask` requires the line** where it requires the calibration's older line, and on QEMU's software processor with up to eight processors it requires a clean window. So a return of this fault fails `boot-test`.
+
+**What was measured.** Everything is on QEMU 11.1.3's software processor, on the development Mac on AC power, on 2026-12-05. Each figure is from a boot whose own line says `kernel boot`, and every boot passed.
+
+| Code | Machine | Windows discarded, three boots | Time of the search |
+|---|---|---|---|
+| `main` (`59f9224d`), 00:21 to 00:31 UTC | 65 processors | 39, 76, 27 | Not printed |
+| | 67 of 150, sparse | 16, 52, 23 | Not printed |
+| `84f1c794`, 00:59 to 01:08 UTC | 65 processors | 20, 5, 2 | 319, 66, 31 ms |
+| | 67 of 150, sparse | 1, 2, 18 | 21, 31, 313 ms |
+
+- **Are long windows any likelier to be clean where many processors share the Mac?** They are. A diagnostic build, never committed, went through the whole schedule in six boots (00:34 to 00:47 UTC): 246 of 3,792 short windows were clean (6.5 %), and 66 of 468 long ones (14.1 %). On the 65-processor machine 120 of 1,896 and 31 of 234, on the other 126 of 1,896 and 35 of 234.
+- **Not explained:** by the six boots of `main`, about one short window in forty is clean there, and by the diagnostic boots one in fifteen. It may be chance, or the Mac's state. Older records of the same machines have 0 to 66 windows discarded.
+- **What a slow access costs now,** with a wait of 22 µs planted at each access to the PIT on a machine of 2 processors: 8 windows discarded and 131 ms (C267-1). `main` discards 1,024 (C267-7), and the same search without its long windows took 10,398 ms (C267-2).
+- **Under real KVM nothing has run.** That its first long window is clean, after about 0.13 s, is a hypothesis until the batch's own CI has shown it. The line will say it, or say which width was too wide.
+
+**What the large machines pay.** The same 10.24 s hold 710 windows in place of 1,024. If one window in fifty is clean at either length, as TASKS item 66 found on the Mac, all of them are spoiled about once in 1.7 million boots, where it was once in 10⁹. If one in a hundred is, it is once in about 1,250 boots, where it was once in 29,000. Such a boot goes on with the least disturbed window, and the RTC second judges it.
+
+**Performance cost:** none on a path that runs after the boot's proofs. A boot whose first window is clean does what it did. CL20's text has the new schedule.
+
+**What was run** besides the controls: `apic.rs`'s host tests at `49f239e6`, 48 of 48, its four model tests among them.
+
+**The gates,** on 2026-12-05 (UTC), on the development Mac, on AC power, the tree clean at `0264c8bb`, each in a turn of its own. The last code is `49f239e6`.
+- `boot-test`: 11 of 11 scenarios (01:50 to 01:51).
+- `check`: whole (01:51 to 02:10). 3,524 tests passed, none failed, and 34 are ignored. The two ONBF parsers agreed.
+- `boot-alpha`: four boots (02:10 to 02:13).
+- One Kani harness of `origin-frame`, `frames::proofs::free_takes_back_only_what_was_handed_out_one_word`, with its 2 controls caught (02:13 to 02:14).
+- `boot-matrix`: passed (03:33 to 04:19). Each of its 61 boots that print the calibration line found a clean window: 35 after one window, 19 after two, and the slowest after 60 short and 7 long ones, in 1,042 ms.
+
+**A start held back from its first moment.** QA's fourth report (`QA_REPORT_ALPHA_4.md`) found the case on `main`'s kernel, in the alpha's package: QEMU stopped for 15 ms and let go for 5 ms, again and again, from its first moment. All 1,024 windows were thrown away, the rate kept was 2.1 to 2.3 times too high in four starts of five, and those four refused ("APIC timer is wrong").
+- **Why every window was spoiled there.** A window begins as soon as the one before it ends, which is just after QEMU is let go. So its end falls at the same point of the cycle each time, and a 10 ms one ends inside the next stop.
+- **Two `kernel boot`s of this branch, held back the same way** (`0264c8bb`, 04:21 UTC, by a script that sends QEMU SIGSTOP and SIGCONT). The script's sleeps run over, so a cycle came to about 24.6 ms. In both boots the eight short windows were spoiled and the first long one was clean, after 249 and 248 ms. The APIC timer came to 62,496 and 62,501 kHz, where 62,500 is right.
+- **After that,** the timer's interrupts came late with the rate right (a median gap of 22.5 and 22.6 ms), and `boot-test` stopped there, since its own boots refuse those words (TASKS item 266). The package allows them. How the rest of a held-back start goes is for QA, on the file that holds this item.
+- **Not covered:** a cycle at which the ends of both lengths fall inside a stop. An exact cycle of 20 ms would be one: a 50 ms window then ends 10 ms into a cycle, as a 10 ms one does. Then no window is clean, as before this item, and the least disturbed is taken.
+
+**Controls** C267-1 to C267-23: ADR-0013's table.
+
+**Limits.**
+- **A host whose access takes more than about 45 µs has no clean long window either.** It spends its 10.24 s and goes on, as before. Nobody has seen one, and by the ruling the search never ends early.
+- **The search against a PIT that is not there is in no line.** It sees nothing in its 710 windows, where it had 1,024, and the line is about the search that gave the rates.
+- **The host model's rates of stalls are assumed,** but for the crowded host's, which is set to item 66's one clean window in fifty.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 267, and TASKS item 113 with it |
+| Objective | A boot under KVM does not lose ten seconds to its calibration, and no window worse than before is taken for clean |
+| Source ownership | `framekernel/frame/src/apic.rs` (`CalibrationWindow`, `WindowLength`, `Schedule`, `calibrate`, `Calibration` and its line); `framekernel/frame/src/timer.rs`'s calibration; `calibration_marker` in `developer-tools/xtask/src/main.rs` |
+| Architecture contract | ADR-0013's "Timing proofs that judge the kernel" with its note of 2026-12-05; ADR-0003 K5; the ruling in `t267-contract.md` |
+| Relevant specifications | None new. The PIT, the ACPI PM timer and CPUID 15h are read as before |
+| Security invariants | No new `unsafe`. No check's bounds changed |
+| Performance constraints | The budget in time is the old one, 10.24 s |
+| Required tests | The host tests with a model of four kinds of host, the controls, both large machines before and after |
+| Acceptance | A host with slow accesses takes its first long window; the large machines are no worse; each clause of the rule has a control that fails without it; the gates pass; real KVM is the batch's own CI |
+
+### 250. A processor that a lost INIT leaves running does no harm (ADR-0008 C7 and its correction; CLAUDE.md §24, §58, §72)
+
+Built by lane A on `claude/b18-lane-a-t250` on 2026-12-04 and 2026-12-05, on TASKS item 244's tip (`0b0819c2`). The contract and its ruling are `t250-contract.md` in the coordination notes. One AI reviewer independent of the author read the change (`REVIEW_T250_2026-12-05.md`); its answers had no second reading. **No person has reviewed it.** It is for TASKS item 225's list.
+
+**What was wrong.** The kernel starts the other processors one at a time, from one page of start-up data that it wrote again for each. One that gave no answer in 200 ms was sent INIT and taken as stopped. Neither vendor's manual says that an INIT which comes while a processor is in system-management mode (SMM) is kept, so it must be taken as lost (ADR-0008 C7's correction). Such a processor goes on when it leaves SMM. It could then take the next one's stack and start-up record, or run on after its pages were unmapped, with no interrupt table. Nobody has seen it: the kernel has started other processors under QEMU alone.
+
+**What it does now.** Nothing rests on the INIT any more, though it is still sent.
+- **No page, stack, table or record that a late processor may still use is given to another.** The start-up pages come in up to four slots, each a page of code and a page of data. A processor runs the code of its own slot and finds its data beside it. One that gave no answer keeps its slot for good, and the next one starts from another. If no slot is left, the remaining processors are not started, and each is named.
+- **The pages never go away under it.** They are mapped in page tables of their own, which stay for as long as the machine runs. The kernel's own tables have none of them, not even while processors start.
+- **It stops by itself.** It looks at its start-up record first, and again when it answers. If it was given up on, it says so in a record of its slot and halts. The park drill's loop ends when it is told.
+- **A start-up page is never writable and executable,** at any address: its code is read-only in the direct map before it can run anywhere (decision item 120's third statement, TASKS item 21).
+- **The slots are found in the firmware's memory map,** the lowest pairs from 64 KiB up and then below. Before, a machine whose firmware kept one of the two fixed pages started no second processor at all.
+
+**Asked for by the ruling:**
+- **A kernel top-level entry that is added later** would be missing in the start-up tables, and none ever is (ADR-0004 H2). The boot proof "kernel half fixed at boot" compares all 256 entries of both tables.
+- **The frames are counted.** The boot prints the slots' addresses and that 8 frames of slots and 4 of page tables are kept for good.
+- **The build flag `origin_late_ap` is held out of every shipped image** by the gates that hold the panic boots' flags (F1, the files that may name it, and F2, the text in an image).
+
+**How it is shown: `cargo xtask boot-late-ap`,** which `boot-matrix` runs too. It is one boot of nine processors, where the contract had three of four. One boot shows four failures in a row and the end of the slots, which no boot of four processors can, and takes a third of the time. No INIT is sent to the late ones.
+
+| CPU | Made late | Then |
+|---|---|---|
+| 1 | In the park drill's loop | It is told that the drill is over, and stops |
+| 2 | In real mode, before it has read its data, until two more are online | Its first look stops it |
+| 3 | There too, until long after the last start-up | The same, from pages that nothing else used since |
+| 4, 5, 6 | No | They come online |
+| 7 | Set up, and held just before its answer | Its answer does not settle its start-up, and it stops |
+| 8 | No | It finds no slot left, is named and stays in firmware |
+
+The boot then passes every proof but the two that say so themselves: "application processors", since five are missing, and "speculation controls", which fails in every boot under QEMU (decision item 154).
+
+**What was run,** on the development Mac (QEMU 11.1.3's software processor, AC power, rustc 1.100.0), each run in a turn of its own. The last code of the kernel is `243eff1e`; `da746550` adds a comment to it and changes one line of xtask's text.
+- **Before the review's answers,** at `25a53b2c`: a form of the late boot with seven processors, three of them late, passed, as did a `kernel boot`, and twelve planted faults did what they must.
+- **At `243eff1e`:** the host tests of `apstart.rs`, 20 of 20, and Clippy in both forms of the kernel. All 14 planted faults compile and pass Clippy.
+- **At `da746550`, on 2026-12-05 from 04:41 to 04:58 UTC,** the tree clean:
+  - a `kernel boot` on 1, 2 and 4 processors;
+  - the late boot of nine processors three times, in 64 s (with its build), 42 s and 40 s;
+  - the late boot twice more with ten busy loops on the Mac's ten processors, in 52 s each;
+  - the host tests of `apstart.rs`, 20 of 20.
+- **Every one passed.** Each late boot said the same: "4 of 9 processors gave no answer at their start-up, went on later and stopped by themselves, one found no start-up slot left, and the other 4 ran to the verdict". The four slots were at `0x10000`, `0x12000`, `0x14000` and `0x16000`.
+- **The long gates, at `9e1c3d18` on 2026-12-05,** the tree clean, each in a turn of its own:
+  - `boot-test`, 19 of 19, from 05:04 to 05:06 UTC;
+  - `check`, from 05:07 to 05:26: every step passed but its last, the comparison of the two ONBF parsers. 3,624 host tests passed and 34 are ignored; Loom's 96 models passed and its 148 controls were caught. The comparison found 4,075 disagreements, 540 of them listed, as on TASKS item 244's branch alone, and this task changes nothing that it reads. On 244's branch it agreed once 241, 182, 189 and 190 were beside it, so the whole `check` is the batch branch's;
+  - `boot-alpha`, its four boots, from 07:03 to 07:06;
+  - `boot-matrix`, 254 boots, from 07:09 to 07:58, the late boot among them in 39 s;
+  - Kani: `origin-frame`'s harness `frames::proofs::free_takes_back_only_what_was_handed_out_one_word` and its 3 controls, each caught, from 07:59 to 08:02.
+
+**The controls** C250-1 to C250-14 (ADR-0013's table): 14 planted faults, at `da746550`, from 04:47 to 04:56 UTC. Without a plant the export passed the late boot and a `kernel boot`. Each plant did what it must: the eleven boots each failed, at the line it was aimed at, and the three host plants each failed the slots' tests they were aimed at. The late boot's line counts the processors that stopped by themselves and does not name them, so in C250-5 and C250-12 the one that did not stop is known only as the one the plant reached.
+
+**The paths that must not change.** The kernels of the base (`0b0819c2`) and of `da746550`, both built in one tree, were compared instruction by instruction, with addresses and `%rip` displacements masked.
+- **Identical:**
+  - the scheduler's switch (`RunQueue::switch`, `resume`), its tick, yield, block, sleep, reschedule, exit, wake-up and reap;
+  - the system-call entry and the system calls' own function;
+  - the common entry of every exception and `dispatch`;
+  - the stubs of the timer, rescheduling, shootdown, yield, block, sleep and exit;
+  - the copy between user and kernel memory, and the idle loop.
+- **Of the 2,458 functions in both, 2,419 are the same.** The 39 others are of three kinds:
+  - the start-up code that this task changed, in `smp.rs`, `early.rs` and `vm.rs`, and the boot's own function where it reports it;
+  - `origin_paging`'s `sizes_below`, the same work with other registers. It is a generic that `vm.rs` instantiates, and `origin_paging` itself is unchanged;
+  - code that reads `KERNEL_SPACE`, whose type gained the start-up tables. Each tests its tag with `cmpl $0x2` where it had `cmpq $0x0`, and some put their blocks in another order.
+- **What of that can run after the boot:** a kernel stack's growth and its unmap, `translate`, `is_mapped`, `map_mmio` and the firmware readers. Each changed by that test and the order of its blocks, and each makes the same calls as before.
+
+**Performance cost:** at boot alone (ADR-0008's note): a copy of the trampoline for each slot, one change of CR3 and one invalidation for each processor, and no new wait. After the boot, the comparison above: the same instructions on every path that runs often, and one test of a tag changed where the kernel's tables are read.
+
+**Limits.**
+- **No SMI over a real INIT has been seen.** QEMU has none at that moment, so the late boot leaves the INIT out. On a first physical machine the words "given up on" are the thing to look for.
+- **Not shown:** a processor that is late in the trampoline's 32-bit code, one that refuses its start-up and whose INIT is lost, and the rare order of the review's R250-5.
+- **A late processor that stops before it has set itself up has no interrupt table,** nor has one still in the trampoline. If it faults there, it shuts down. Under QEMU the machine then resets (C250-2), a rented Zen 4 board reset after each of six triple faults, and what a machine in scope does is not known (ADR-0008's note, with the sources). Its interrupts are off and the kernel sends it no NMI, so only an NMI or a machine check that the platform itself sends could do it.
+- **Processors still start one at a time** (ADR-0008 D8), and none is tried a second time.
+- **QEMU's software processor only.** The KVM side is the batch's own CI.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 250 |
+| Objective | A processor that missed its start-up and goes on later, whatever INIT did to it, uses nothing that another has, joins nothing and stops by itself |
+| Source ownership | `framekernel/frame/src/{smp,apstart}.rs`; the start-up tables in its `vm.rs` and the pages set aside in its `early.rs`; `framekernel/src/late_ap.rs`; `developer-tools/xtask/src/late_ap.rs` |
+| Architecture contract | ADR-0008 C7, its correction and its note of 2026-12-05; ADR-0003 K6; ADR-0004 H1 and H2; the ruling in `t250-contract.md` |
+| Relevant specifications | Those of ADR-0008 C7's correction; the start-up sequence as before |
+| Security invariants | W^X for the start-up pages at every address; nothing in the kernel's own lower half; a late processor takes no lock that another waits for, and no part in shootdowns or a panic's stop |
+| Performance constraints | No new wait at boot, and nothing on a path that runs after it |
+| Required tests | Host tests of the slots; the late processors' boot; the controls |
+| Acceptance | The late ones stop by themselves and every other processor runs the whole boot; each control fails what it must; the gates pass; real KVM is the batch's own CI |

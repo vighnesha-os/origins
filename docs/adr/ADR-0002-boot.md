@@ -410,3 +410,10 @@ The kernel is never entered, as in every bench mode, so no kernel reads a boot i
 - `boot/info`'s `BootInfo` at 0.8.
 
 **Performance cost (ADR-0018 V3).** Unmeasured, owed (cost ledger row CL68): once a boot, one more file of at most 16 MiB read, its signature and contents verified as the kernel's are, and SHA-256 over the whole file again for its page hashes and root. TASKS item 245 reports it.
+
+**Note, 2026-12-03 (TASKS item 245, part 1): built as decided, with three things F4 does not say.**
+- **An entry has one field more,** `page_hash_count`. F4 checks that the page-hash list's length matches the image's, and its list of fields held no length of the list. The number is the image's size in pages.
+- **The kernel keeps the memory.** It takes over the loader's memory once every processor has left the firmware's code, and hands it out. The frames of each accepted entry's image and page hashes are left out of that, in the same step, and the frame allocator keeps them: no call hands one out, and freeing one is refused.
+- **The executable segment takes no more memory than its pages in the file.** The rest would be executable memory that no page of the file holds, which no entry could list. `onbf-format` refuses it with F4's other rules on that segment.
+
+F4's words are unchanged. The coordinating session accepted the three on 2026-12-03, as built.

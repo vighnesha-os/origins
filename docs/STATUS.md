@@ -7,6 +7,39 @@
 | Reproduce | Heavy runs wait for their turn on the machine; `cargo xtask exclusive -- <command>` takes one for anything else. `cargo xtask check`, `cargo xtask boot-test` (Intel VT-d; `ORIGIN_QEMU_IOMMU=amd` for AMD-Vi), and `cargo xtask boot-matrix` (both IOMMUs at 1, 2 and 4 CPUs, then `boot-x2apic`: processors at APIC IDs 256 and 412 of 150 possible, on a CPU model with leaf 1Fh and on one without, then `boot-bridge`: both IOMMUs with the NIC behind a PCIe root port, then `boot-console`: the console on machines with no 16550 at `0x3F8`; `ORIGIN_QEMU_SMP=1`…`8` for other counts with `boot-test`) |
 | Rule | "Done" below means built, tested and committed, with a boot proof where it runs in the kernel. **Everything runs under QEMU 11.1.3 + OVMF: on its software CPU (TCG) and, in CI, on real AMD EPYC and Intel Xeon processors through KVM, with the devices and firmware still QEMU's. Nothing is qualified on physical hardware yet (CLAUDE.md §74).** On a physical machine only the loader has run: on rented bench servers, outside the declared scope, from 2026-11-20 to 2026-11-22 (the records are under `docs/hardware/records/`). Bench rentals have stopped since (decision item 354). |
 
+## A processor that does not answer at its start-up can do no harm later (TASKS item 250; 2026-12-05)
+
+On `claude/b18-lane-a-t250`, not landed. Under QEMU's software processor only. One AI review, `docs/engineering/REVIEW_T250_2026-12-05.md`; no person has reviewed it.
+
+- **What was wrong:** the kernel starts the other processors one at a time. One that gave no answer was sent a stop signal (INIT), and the kernel took it as stopped. On a real machine that signal can be lost while firmware code runs on the processor. It would then have gone on with the next processor's start-up data.
+- **What changed:** such a processor's start-up pages, stack and tables are never given to another. If it goes on later, it finds that it was given up on, says so and stops.
+- **How it is shown:** a boot of its own (`cargo xtask boot-late-ap`) with nine processors. Four are late, each at another point, and the signal to each is left out. All four stop by themselves, and the rest of the boot passes.
+- **What it is not:** a test of the real case. QEMU has no firmware code running at that moment, so the first physical machine is the first test of it.
+
+The entry is `### 250.` in `docs/engineering/TASKS.md`.
+
+## A program can map the verified image, page by checked page (TASKS items 244 and 245, part 2; 2026-12-04)
+
+On `claude/b17-lane-a-t244`, not landed. Under QEMU's software processor only. One AI review, `docs/engineering/REVIEW_T244_2026-12-04.md`; no person has reviewed it.
+
+- **A sealed memory object** is the image the boot loader verified. A program maps it, and the kernel compares each page with its hash at the first touch, by the program or by a system call that reads its memory. A page that does not match is not mapped, and the thread that touched it ends.
+- **Executable memory beyond the launch path:** `memory_map` gives `execute` for such an object alone, if the Code Integrity Table lists the image and the pages are in the run it gives. Nothing sealed is ever writable.
+- **The boot proof "sealed image"** has ring-3 programs read it, run a page of it, and be refused everything else. The kernel has 85 proofs with it.
+- **What it is not:** nothing starts a program from the image yet. Until the Loader Service exists, only the boot proof holds such an object.
+
+The entry is `### 244, with part 2 of 245.` in `docs/engineering/TASKS.md`.
+
+## A boot under KVM no longer waits ten seconds for its timer (TASKS item 267; 2026-12-05)
+
+On `claude/b18-lane-a-t267`, not landed. Under QEMU's software processor only: no boot under real KVM has shown it yet. One AI review, `docs/engineering/REVIEW_T267_2026-12-05.md`; no person has reviewed it.
+
+- **What was wrong:** the kernel measures its timer in windows of 10 ms until one is clean. On GitHub's computers under KVM one access to the reference timer takes so long that no such window can be. Every boot tried 1,024 of them, about 10 s, and then took the best.
+- **What changed:** after eight short windows comes one of 50 ms, and so on. What counts as clean has not changed, and no check is weaker for it.
+- **What was seen:** with the slow access planted on the development Mac, the search took 131 ms in place of about 10.4 s. The machines of 65 and 67 processors needed no more windows than before, in three boots each.
+- **The record** says on a line of its own which window was taken, how closely it was seen, and what the search cost.
+
+The entry is `### 267.` in `docs/engineering/TASKS.md`.
+
 ## The alpha starts where the host gives its timer's interrupts late (TASKS item 266; 2026-12-04)
 
 On `claude/b17-lane-a-t266`, not landed. Under QEMU's software processor only. One AI review, `docs/engineering/REVIEW_T266_2026-12-04.md`; no person has reviewed it.
@@ -49,6 +82,12 @@ On `claude/b16-lane-a-t239`, not landed. Under QEMU's software processor only. T
 - **What stays open:** a command already handed to a disk or network controller still completes, and a processor in firmware (SMM) or in an earlier NMI's handler is silent for as long as that lasts. The report names it.
 
 The entry is `### 239.` in `docs/engineering/TASKS.md`.
+
+## The first program's image, verified at boot and not yet used (TASKS item 245, part 1; 2026-12-03)
+
+The boot loader reads `\EFI\ORIGIN\FIRST.OSE`, verifies it in the role `origin-boot-program`, and hands the kernel its root and its page hashes in boot info 0.9. The kernel checks them and lists the image in its Code Integrity Table. Nothing that is wrong with the file stops the boot: the loader says in one line why it is refused, and the table is empty.
+
+**Nothing maps or starts a program from it yet.** The image on the boot medium is a carried program, signed with a test key when the medium is made. **Run only under QEMU's software processor on the development Mac.** The entry in `TASKS.md` has the boots, the planted faults, the cost and the limits.
 
 ## The boot info and the kernel stack as loader data (TASKS item 133; 2026-11-22)
 
@@ -634,7 +673,7 @@ With the early console and the wait-queue and timer fixes merged (`31c3d39`), `c
 
 | Component | State |
 |---|---|
-| ONBF parser (`onbf-format`), Merkle trees (`onbf-merkle`), KRN packer (`onbf-pack`) | done for KRN; EXE/LIB/OSI/OAPP/OD profiles not yet |
+| ONBF parser (`onbf-format`), Merkle trees (`onbf-merkle`), packer (`onbf-pack`) | done for KRN. EXE is written, signed and read in host tests, for a program with no thread-local storage, dependencies or capabilities (TASKS item 238). The boot loader reads and verifies one, and the kernel lists it in its Code Integrity Table (TASKS item 245, part 1); nothing maps or starts one. LIB/OSI/OAPP/OD profiles not yet |
 | SHA-2, SHA-3/SHAKE, Ed25519 (strict), ML-DSA-65/87 (strict) in `origin-crypto` | done, verification only. **External validation added 2026-11-08 (§59):** 3,882 vectors, all passing: every applicable NIST ACVP vector for SHA-2, SHA-3, SHAKE and ML-DSA signature verification, and all 210 Wycheproof Ed25519 vectors under strict errata E1. `cargo xtask check` runs 3,870 of them in about 4 s; `ORIGIN_KAT_SCALE=8` adds the 2, 4 and 8 GiB vectors (about 1 min). Not applicable, justified in `SOURCE_PROVENANCE.md`: bit-oriented SHA-3 and SHAKE input, ML-DSA-44, HashML-DSA and ML-DSA's internal interface. The FIPS 204 errata sheet changed one check (`UseHint`'s bound). An independent review (§59) is still to come |
 | Signature block, certificate chain, trust store | encodings decided (S1–S4); parser (`onbf-format`), entry verification and the KRN policy (`onbf-verify`, proven against reference-signed vectors and `onbf-sign`'s signatures) and the loader's compiled-in store done, with a test key only; OKC chains specified (errata O2–O5) and waiting for the SYS profile's signed time; trust anchor decided (B7) |
 | Signing (host) | `onbf-pack sign` and `keygen`, with Ed25519 and ML-DSA-87 signing written in Rust (`onbf-sign`, host only: the loader and kernel cannot reach it). Keygen and signing match the independent Python references and OpenSSL byte for byte; every image is self-verified with the loader's code. Side-channel assessment recorded; zeroization is best effort, accepted by the owner for development keys; agent-reviewed, not independently audited. A test key is derived from public text; no release key exists |

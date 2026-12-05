@@ -11,8 +11,8 @@
 //! statement, so no input here passes ML-DSA-65's comparison of c̃ under that key either.
 
 use arbitrary::{Result, Unstructured};
-use onbf_format::signature::{Entry, SignatureBlock, Suite};
-use onbf_verify::{key_id, verify_entry, verify_krn_block};
+use onbf_format::signature::{Entry, Role, SignatureBlock, Suite};
+use onbf_verify::{TrustedKey, key_id, verify_entry, verify_krn_block, verify_program_block};
 use origin_boot_uefi::trust::STORE;
 use origin_crypto::{
     MLDSA65_SIGNATURE_BYTES, MLDSA87_PUBLIC_KEY_BYTES, MLDSA87_SIGNATURE_BYTES, MlDsaError,
@@ -25,6 +25,9 @@ use crate::ocbor::{bytes, head, item, text, uint};
 const MAGIC: &[u8; 8] = b"ONBFSIG1";
 /// The kernel role and its suite (§7.2): what the test key in the loader's store signs as.
 const ROLE_KERNEL: u64 = 4;
+/// The role of a program that the boot loader reads (errata EX2), and the EXE profile's ID.
+const ROLE_BOOT_PROGRAM: u64 = 6;
+const EXE: u64 = 1;
 
 /// Writes a signature block whose statements carry `content_digest` and `profile`, so that
 /// the checks of `onbf-verify` before the signature arithmetic are reached. With probability
@@ -65,8 +68,8 @@ pub fn block(u: &mut Unstructured<'_>, content_digest: &[u8; 64], profile: u64) 
 }
 
 /// One entry's OCBOR-1 map (§7.1): seven fields in key order, one of them perhaps replaced
-/// by an arbitrary item. Entry `index` takes a role of its own (kernel, then release, then
-/// publisher), since a block may not hold two entries of one role and one key.
+/// by an arbitrary item. Entry `index` takes a role of its own (kernel, or for an EXE its program's,
+/// then release, then publisher), since a block may not hold two entries of one role and one key.
 fn entry(
     u: &mut Unstructured<'_>,
     content_digest: &[u8; 64],
@@ -74,13 +77,19 @@ fn entry(
     index: u32,
 ) -> Result<Vec<u8>> {
     let role: u64 = if u.ratio(31, 32)? {
-        [ROLE_KERNEL, 5, 1][usize::try_from(index).unwrap_or(0).min(2)]
+        let first = if profile == EXE {
+            ROLE_BOOT_PROGRAM
+        } else {
+            ROLE_KERNEL
+        };
+        [first, 5, 1][usize::try_from(index).unwrap_or(0).min(2)]
     } else {
         u.int_in_range(0..=6)?
     };
-    // Kernel and release keys use Ed25519 + ML-DSA-87 (suite 2), the others ML-DSA-65.
+    // Kernel, release and boot-program keys use Ed25519 + ML-DSA-87 (suite 2; errata EX4), the
+    // others ML-DSA-65.
     let suite: u64 = if u.ratio(31, 32)? {
-        if role == 4 || role == 5 { 2 } else { 1 }
+        if role >= 4 { 2 } else { 1 }
     } else {
         u.int_in_range(0..=3)?
     };
@@ -108,10 +117,14 @@ fn entry(
                 bytes(&mut out, &id);
             }
             4 => {
-                // The chain of Origin Key Certificates: maps, at most four (§7.3, Appendix A).
-                // The parser only skips a certificate's contents, so they are mostly valid
-                // OCBOR-1 bytes, and now and then an arbitrary item.
-                let n = u.int_in_range(0..=2)?;
+                // The chain of certificates (§7.3) is empty in every block the parser takes (errata
+                // A28), so it is mostly that. Now and then it holds maps, mostly valid OCBOR-1
+                // bytes, or an arbitrary item.
+                let n = if u.ratio(31, 32)? {
+                    0
+                } else {
+                    u.int_in_range(1..=2)?
+                };
                 head(&mut out, 4, n);
                 for _ in 0..n {
                     head(&mut out, 5, 1);
@@ -155,12 +168,13 @@ fn statement(
     uint(out, 0);
     uint(out, if u.ratio(63, 64)? { 1 } else { u.arbitrary()? });
     uint(out, 1);
+    // Another profile, or no profile at all (errata A30).
     uint(
         out,
         if u.ratio(15, 16)? {
             profile
         } else {
-            u.arbitrary()?
+            other_profile(u)?
         },
     );
     uint(out, 2);
@@ -210,11 +224,12 @@ fn signature_bytes(u: &mut Unstructured<'_>, len: usize) -> Result<Vec<u8>> {
 
 /// Parses `block`, judges what the parser accepts, and runs every verifier over it:
 /// `verify_entry` against each trusted key, `verify_krn_block` against the loader's store,
-/// and the Ed25519 and ML-DSA verifiers directly on each entry's signatures.
+/// `verify_program_block` against the same keys trusted for a program, and the Ed25519 and ML-DSA verifiers directly on each entry's signatures.
 ///
 /// # Panics
 ///
-/// On a finding: an accepted block that breaks a rule of §7.1 its parser promises.
+/// On a finding: an accepted block that breaks a rule of §7.1 its parser promises, or one that
+/// verifies both as a kernel's and as a program's.
 pub fn exercise(block: &[u8], content_digest: &[u8; 64], profile: u64) {
     if let Ok(parsed) = SignatureBlock::parse(block) {
         let mut entries = 0usize;
@@ -249,6 +264,17 @@ pub fn exercise(block: &[u8], content_digest: &[u8; 64], profile: u64) {
                 64,
                 "ONBF §7.1: an accepted statement's digest is 64 bytes"
             );
+            let after_id = e.key_id.as_ptr() as usize - block.as_ptr() as usize + e.key_id.len();
+            assert_eq!(
+                block.get(after_id..after_id + 2),
+                Some(&[0x04, 0x80][..]),
+                "ONBF errata A28: an accepted entry's chain (key 4) is not the empty array"
+            );
+            assert!(
+                (1..=8).contains(&e.statement.profile),
+                "ONBF errata A30: an accepted statement names profile {}",
+                e.statement.profile
+            );
             for trusted in STORE {
                 let _ = verify_entry(e, &trusted.key, content_digest, profile);
             }
@@ -259,7 +285,30 @@ pub fn exercise(block: &[u8], content_digest: &[u8; 64], profile: u64) {
             "ONBF §7.1: an accepted block holds 1 to 8 entries, not {entries}"
         );
     }
-    let _ = verify_krn_block(block, STORE, content_digest);
+    let programs: Vec<TrustedKey<'_>> = STORE
+        .iter()
+        .map(|trusted| TrustedKey {
+            role: Role::BootProgram,
+            key: trusted.key,
+        })
+        .collect();
+    let krn = verify_krn_block(block, STORE, content_digest).is_ok();
+    let program = verify_program_block(block, &programs, content_digest).is_ok();
+    assert!(
+        !(krn && program),
+        "ONBF errata EX2: one block verified as a kernel's and as a program's"
+    );
+    for (store, what) in [(STORE, "kernel"), (&programs[..], "program")] {
+        let wrong = if what == "kernel" {
+            verify_program_block(block, store, content_digest)
+        } else {
+            verify_krn_block(block, store, content_digest)
+        };
+        assert!(
+            wrong.is_err(),
+            "ONBF errata EX2: a block verified under a key that is trusted for the {what} role only"
+        );
+    }
 }
 
 /// The signature verifiers on an entry's signatures: Ed25519 and ML-DSA-87 with the test kernel
@@ -307,6 +356,16 @@ pub(crate) fn suite1(
 /// statements carry, so that `verify_entry` gets past its digest check on them.
 pub const RAW_DIGEST: [u8; 64] = [0x5A; 64];
 
+/// One of §1's eight profiles in seven draws of eight, so that blocks for every profile get past
+/// the parser, and any number in the eighth, which errata A30 almost always refuses.
+fn other_profile(u: &mut Unstructured<'_>) -> Result<u64> {
+    if u.ratio(7, 8)? {
+        u.int_in_range(1..=8)
+    } else {
+        u.arbitrary()
+    }
+}
+
 /// The `signature` target: `data` as a whole block, against [`RAW_DIGEST`] and the KRN profile.
 pub fn raw(data: &[u8]) {
     exercise(data, &RAW_DIGEST, 6);
@@ -321,7 +380,7 @@ pub fn written(data: &[u8]) -> Option<([u8; 64], u64, Vec<u8>)> {
     let profile = if u.ratio(7, 8).ok()? {
         6
     } else {
-        u.arbitrary().ok()?
+        other_profile(&mut u).ok()?
     };
     let b = block(&mut u, &digest, profile).ok()?;
     Some((digest, profile, b))

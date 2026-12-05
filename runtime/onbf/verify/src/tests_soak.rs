@@ -11,7 +11,7 @@
 //! A failure is reproduced by its seed and case number; `ORIGIN_MUTATION_SCALE` scales the
 //! case counts.
 
-use onbf_format::signature::{Role, SignatureBlock};
+use onbf_format::signature::{Role, SignatureBlock, SignatureError};
 use origin_crypto::Sha256;
 
 use super::tests::{Fixture, fixture};
@@ -358,8 +358,8 @@ const KRN_VERDICTS: [&str; 8] = [
 ];
 
 /// `verify_krn_block` judged against the policy written out from its documentation, over
-/// blocks and trust stores a mutator changes: a parsed block must hold one entry, in the
-/// kernel role, with no chain, by a key the store holds for that role; and whatever then
+/// blocks and trust stores a mutator changes: a block must parse, with no chain in any entry, and
+/// hold one entry, in the kernel role, by a key the store holds for that role; and whatever then
 /// verifies must be exactly what the fixture signed.
 #[test]
 fn the_krn_policy_holds_over_mutated_blocks_and_stores() {
@@ -381,12 +381,20 @@ fn the_krn_policy_holds_over_mutated_blocks_and_stores() {
         let mut store_role = Role::Kernel;
         let mut store_ed = f.ed;
         let mut store_empty = false;
+        let mut carries_chain = false;
         match rng.below(10) {
             0 => {}
             1 | 2 => mutate(&mut block, &mut rng),
             3 => mutate_window(&mut block, st_at..st_at + st_len, &mut rng),
-            4 => block[20 + 2] = rng.pick(&[1, 2, 3, 5]),
-            5 => store_role = rng.pick(&[Role::Publisher, Role::Notary, Role::Release]),
+            4 => block[20 + 2] = rng.pick(&[1, 2, 3, 5, 6]),
+            5 => {
+                store_role = rng.pick(&[
+                    Role::Publisher,
+                    Role::Notary,
+                    Role::Release,
+                    Role::BootProgram,
+                ]);
+            }
             6 => store_ed[rng.below(32)] ^= 1 << rng.below(8),
             7 => store_empty = true,
             8 => digest[rng.below(64)] ^= 1 << rng.below(8),
@@ -398,7 +406,8 @@ fn the_krn_policy_holds_over_mutated_blocks_and_stores() {
                     [rng.byte(); 32]
                 };
                 let certs = rng.below(3);
-                let role = rng.pick(&[1, 2, 3, 4, 5]);
+                carries_chain = certs > 0;
+                let role = rng.pick(&[1, 2, 3, 4, 5, 6]);
                 let other = super::tests::hand_entry(role, &id, certs, &f.digest);
                 block = if rng.chance(50) {
                     super::tests::hand_block(&[&entry_body, &other])
@@ -418,13 +427,15 @@ fn the_krn_policy_holds_over_mutated_blocks_and_stores() {
         let verdict = verify_krn_block(&block, store, &digest);
 
         // The policy, written out independently of the function's structure.
-        let expected: Result<(), KrnBlockError> = match SignatureBlock::parse(&block) {
-            Err(e) => Err(KrnBlockError::Malformed(e)),
+        let expected: Result<(), BlockError> = match SignatureBlock::parse(&block) {
+            // A chain anywhere in the block is "not supported", and no part of "malformed".
+            Err(SignatureError::ChainNotSupported { .. }) => Err(BlockError::ChainNotSupported),
+            Err(e) => Err(BlockError::Malformed(e)),
             Ok(p) => {
                 let n = p.entries().count();
                 let first = p.entries().next();
                 match first {
-                    Some(e) if n == 1 && e.role == Role::Kernel && e.chain_len == 0 => {
+                    Some(e) if n == 1 && e.role == Role::Kernel => {
                         let holds = store.iter().any(|t| {
                             t.role == Role::Kernel
                                 && model_key_id(t.key.ed25519, t.key.mldsa) == e.key_id
@@ -434,14 +445,13 @@ fn the_krn_policy_holds_over_mutated_blocks_and_stores() {
                                 ed25519: &store_ed,
                                 mldsa: &f.ml,
                             };
-                            verify_entry(e, &key, &digest, 6).map_err(KrnBlockError::Entry)
+                            verify_entry(e, &key, &digest, 6).map_err(BlockError::Entry)
                         } else {
-                            Err(KrnBlockError::UntrustedKey)
+                            Err(BlockError::UntrustedKey)
                         }
                     }
-                    Some(e) if n == 1 && e.role != Role::Kernel => Err(KrnBlockError::Role(e.role)),
-                    Some(_) if n == 1 => Err(KrnBlockError::ChainNotSupported),
-                    _ => Err(KrnBlockError::EntryCount(n)),
+                    Some(e) if n == 1 => Err(BlockError::Role(e.role)),
+                    _ => Err(BlockError::EntryCount(n)),
                 }
             }
         };
@@ -449,6 +459,11 @@ fn the_krn_policy_holds_over_mutated_blocks_and_stores() {
             verdict.map(|_| ()),
             expected,
             "case {case}: the verdict differs from the policy"
+        );
+        // Errata V1 and A28: a hand-made chain is refused as one, whatever else the block holds.
+        assert!(
+            !carries_chain || verdict == Err(BlockError::ChainNotSupported),
+            "case {case}: a chain gave {verdict:?}"
         );
         match verdict {
             Ok(id) => {
@@ -460,15 +475,18 @@ fn the_krn_policy_holds_over_mutated_blocks_and_stores() {
                 assert_eq!(store_ed, f.ed, "case {case}");
                 assert_eq!(store_role, Role::Kernel, "case {case}");
             }
-            Err(KrnBlockError::Malformed(_)) => reached.hit("malformed"),
-            Err(KrnBlockError::EntryCount(_)) => reached.hit("entry count"),
-            Err(KrnBlockError::Role(_)) => reached.hit("role"),
-            Err(KrnBlockError::ChainNotSupported) => reached.hit("chain"),
-            Err(KrnBlockError::UntrustedKey) => reached.hit("untrusted key"),
-            Err(KrnBlockError::Entry(VerifyError::Digest | VerifyError::Profile)) => {
+            Err(BlockError::StoreKey(_)) => {
+                unreachable!("case {case}: every key of this soak has its role's length")
+            }
+            Err(BlockError::Malformed(_)) => reached.hit("malformed"),
+            Err(BlockError::EntryCount(_)) => reached.hit("entry count"),
+            Err(BlockError::Role(_)) => reached.hit("role"),
+            Err(BlockError::ChainNotSupported) => reached.hit("chain"),
+            Err(BlockError::UntrustedKey) => reached.hit("untrusted key"),
+            Err(BlockError::Entry(VerifyError::Digest | VerifyError::Profile)) => {
                 reached.hit("statement");
             }
-            Err(KrnBlockError::Entry(_)) => reached.hit("signature"),
+            Err(BlockError::Entry(_)) => reached.hit("signature"),
         }
     }
     reached.require("KRN policy soak", &KRN_VERDICTS);

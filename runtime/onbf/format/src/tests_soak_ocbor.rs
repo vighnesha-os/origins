@@ -1,16 +1,17 @@
-//! Seeded multi-fault soak of OCBOR-1 and the KRN manifest decoder (ONBF §5, §13 item 3).
+//! Seeded multi-fault soak of OCBOR-1 and the KRN and EXE manifest decoders (ONBF §5, §13 item 3).
 //!
 //! The judge is an oracle written from §5 and errata R5: a recursive decoder into a value
 //! tree, independent of the iterative validator. It must agree with [`ocbor::validate`] on
 //! every input, including which rule fails and where, and an accepted document must
-//! re-encode to exactly its own bytes (RFC 8949 deterministic encoding, ONBF-R6). The KRN
-//! schema is judged the same way: from the tree, by key lookup, not by decoding in order.
+//! re-encode to exactly its own bytes (RFC 8949 deterministic encoding, ONBF-R6). The two
+//! schemas are judged the same way: from the tree, by key lookup, not by decoding in order.
 //!
 //! A failure is reproduced by its seed and case number; `ORIGIN_MUTATION_SCALE` scales the
 //! case counts.
 
 use crate::ocbor::{self, Cursor, Item, MAX_DOCUMENT, OcborErrorKind as K};
 use crate::testing::{Reached, Rng, cases, mutate};
+use crate::tests_exe::{encode_exe, exe_entries};
 use crate::tests_ocbor::{encode_krn, krn_entries};
 use crate::*;
 
@@ -539,9 +540,10 @@ fn mutated_documents_get_the_oracles_verdict() {
 
 // ------------------------------------------------------------------ KRN manifest soak
 
-/// The manifest as the key registry (K1–K4, R4) reads it, by key lookup on the value tree.
+/// Keys 0 to 5 as the key registry (K1, R4; errata EX7) reads them, by key lookup on the value
+/// tree.
 #[derive(Debug, PartialEq, Eq)]
-struct ModelKrn {
+struct ModelShared {
     build_id: Vec<u8>,
     rustc: String,
     commit: String,
@@ -550,8 +552,14 @@ struct ModelKrn {
     cpu: u64,
     shstk: bool,
     entry: u64,
-    abi: (u64, u64),
 }
+
+/// A KRN manifest (K1 to K4): the shared keys and `boot_info_abi`.
+type ModelKrn = (ModelShared, (u64, u64));
+
+/// An EXE manifest (errata EX3): the shared keys, `abi`, `image_span`, and the stack's reserve
+/// and commit.
+type ModelExe = (ModelShared, (u64, u64), u64, (u64, u64));
 
 fn printable(t: &str) -> bool {
     !t.is_empty() && t.bytes().all(|b| (0x20..=0x7E).contains(&b))
@@ -565,12 +573,8 @@ fn allowed_keys(entries: &[(u64, V)], known: &[u64]) -> bool {
     entries.iter().all(|(k, _)| *k >= 1000 || known.contains(k))
 }
 
-/// `None` where the registry says the manifest is invalid.
-fn model_krn(tree: &V) -> Option<ModelKrn> {
-    let V::M(top) = tree else { return None };
-    if !allowed_keys(top, &[0, 1, 2, 3, 4, 5, 24]) {
-        return None;
-    }
+/// `None` where the registry says the manifest is invalid, as below.
+fn model_shared(top: &[(u64, V)]) -> Option<ModelShared> {
     if lookup(top, 0)? != &V::U(1) {
         return None;
     }
@@ -616,16 +620,7 @@ fn model_krn(tree: &V) -> Option<ModelKrn> {
     let V::U(entry) = lookup(top, 5)? else {
         return None;
     };
-    let V::A(abi) = lookup(top, 24)? else {
-        return None;
-    };
-    let [V::U(major), V::U(minor)] = abi.as_slice() else {
-        return None;
-    };
-    if *major > 0xFFFF || *minor > 0xFFFF {
-        return None;
-    }
-    Some(ModelKrn {
+    Some(ModelShared {
         build_id: build_id.clone(),
         rustc: rustc.clone(),
         commit: commit.clone(),
@@ -634,22 +629,93 @@ fn model_krn(tree: &V) -> Option<ModelKrn> {
         cpu: *cpu,
         shstk: *shstk,
         entry: *entry,
-        abi: (*major, *minor),
     })
 }
 
-fn decoded_as_model(m: &KrnManifest<'_>) -> ModelKrn {
-    ModelKrn {
-        build_id: m.build_id.to_vec(),
-        rustc: m.toolchain.rustc.to_owned(),
-        commit: m.toolchain.rustc_commit.to_owned(),
-        llvm: m.toolchain.llvm.to_owned(),
-        flags: m.toolchain.flags_digest.to_vec(),
-        cpu: m.cpu_features.0,
-        shstk: m.cet.shstk,
-        entry: m.entry,
-        abi: (u64::from(m.boot_info_abi.0), u64::from(m.boot_info_abi.1)),
+fn model_version(top: &[(u64, V)], key: u64) -> Option<(u64, u64)> {
+    let V::A(abi) = lookup(top, key)? else {
+        return None;
+    };
+    match abi.as_slice() {
+        [V::U(major), V::U(minor)] if *major <= 0xFFFF && *minor <= 0xFFFF => {
+            Some((*major, *minor))
+        }
+        _ => None,
     }
+}
+
+fn model_krn(tree: &V) -> Option<ModelKrn> {
+    let V::M(top) = tree else { return None };
+    if !allowed_keys(top, &[0, 1, 2, 3, 4, 5, 24]) {
+        return None;
+    }
+    Some((model_shared(top)?, model_version(top, 24)?))
+}
+
+/// A whole number of 4 KiB pages, from one page to 2 GiB.
+fn model_pages(entries: &[(u64, V)], key: u64) -> Option<u64> {
+    match lookup(entries, key)? {
+        V::U(n) if (4096..=0x8000_0000).contains(n) && n % 4096 == 0 => Some(*n),
+        _ => None,
+    }
+}
+
+fn model_exe(tree: &V) -> Option<ModelExe> {
+    let V::M(top) = tree else { return None };
+    if !allowed_keys(top, &[0, 1, 2, 3, 4, 5, 6, 7, 8]) {
+        return None;
+    }
+    let V::M(stack) = lookup(top, 8)? else {
+        return None;
+    };
+    if !allowed_keys(stack, &[0, 1]) {
+        return None;
+    }
+    let (reserve, commit) = (model_pages(stack, 0)?, model_pages(stack, 1)?);
+    if commit > reserve {
+        return None;
+    }
+    Some((
+        model_shared(top)?,
+        model_version(top, 6)?,
+        model_pages(top, 7)?,
+        (reserve, commit),
+    ))
+}
+
+fn shared_as_model(
+    build_id: &[u8; 32],
+    toolchain: &Toolchain<'_>,
+    cpu: CpuFeatures,
+    cet: Cet,
+    entry: u64,
+) -> ModelShared {
+    ModelShared {
+        build_id: build_id.to_vec(),
+        rustc: toolchain.rustc.to_owned(),
+        commit: toolchain.rustc_commit.to_owned(),
+        llvm: toolchain.llvm.to_owned(),
+        flags: toolchain.flags_digest.to_vec(),
+        cpu: cpu.0,
+        shstk: cet.shstk,
+        entry,
+    }
+}
+
+fn krn_as_model(m: &KrnManifest<'_>) -> ModelKrn {
+    (
+        shared_as_model(&m.build_id, &m.toolchain, m.cpu_features, m.cet, m.entry),
+        (u64::from(m.boot_info_abi.0), u64::from(m.boot_info_abi.1)),
+    )
+}
+
+fn exe_as_model(m: &ExeManifest<'_>) -> ModelExe {
+    (
+        shared_as_model(&m.build_id, &m.toolchain, m.cpu_features, m.cet, m.entry),
+        (u64::from(m.abi.0), u64::from(m.abi.1)),
+        m.image_span,
+        (m.stack.reserve, m.stack.commit),
+    )
 }
 
 fn manifest_error_name(e: ManifestError) -> &'static str {
@@ -658,12 +724,16 @@ fn manifest_error_name(e: ManifestError) -> &'static str {
         ManifestError::NotAMap => "NotAMap",
         ManifestError::UnsupportedSchema(_) => "UnsupportedSchema",
         ManifestError::UnknownKey(_) => "UnknownKey",
+        ManifestError::KeyNotSupported(_) => "KeyNotSupported",
         ManifestError::MissingKey(_) => "MissingKey",
         ManifestError::WrongType(_) => "WrongType",
         ManifestError::InvalidValue(_) => "InvalidValue",
         ManifestError::ReservedFeatureBits(_) => "ReservedFeatureBits",
         ManifestError::IbtNotSupported => "IbtNotSupported",
         ManifestError::NotKrn => "NotKrn",
+        ManifestError::NotExe => "NotExe",
+        ManifestError::BuildId => "BuildId",
+        ManifestError::SegmentPastSpan { .. } => "SegmentPastSpan",
         ManifestError::EntryNotExecutable(_) => "EntryNotExecutable",
     }
 }
@@ -683,15 +753,16 @@ const KRN_REFUSALS: [&str; 10] = [
 
 const COMMIT: &str = "58cf8f9c35b355199727627d07ae34a4e2846d67";
 
+fn set(entries: &mut Vec<(u64, V)>, key: u64, value: V) {
+    match entries.iter_mut().find(|(k, _)| *k == key) {
+        Some(slot) => slot.1 = value,
+        None => entries.push((key, value)),
+    }
+}
+
 /// One fault in the manifest's field list. Keys stay sorted and every length and count stays
 /// right, so the schema checks are what refuses the bad ones.
 fn manifest_fault(entries: &mut Vec<(u64, V)>, rng: &mut Rng) {
-    fn set(entries: &mut Vec<(u64, V)>, key: u64, value: V) {
-        match entries.iter_mut().find(|(k, _)| *k == key) {
-            Some(slot) => slot.1 = value,
-            None => entries.push((key, value)),
-        }
-    }
     let wrong = random_value(rng, 1);
     match rng.below(16) {
         // Benign: free values change, extensions appear.
@@ -775,14 +846,14 @@ fn entries_of(doc: &[u8]) -> Vec<(u64, V)> {
     }
 }
 
-/// Drops extension keys (>= 1000), which `decode` skips, from all three maps.
+/// Drops extension keys (>= 1000), which `decode` skips, from every map of the two schemas.
 fn without_extensions(entries: &[(u64, V)]) -> Vec<(u64, V)> {
     entries
         .iter()
         .filter(|(k, _)| *k < 1000)
         .map(|(k, v)| {
             let v = match v {
-                V::M(sub) if matches!(*k, 2 | 4) => {
+                V::M(sub) if matches!(*k, 2 | 4 | 8) => {
                     V::M(sub.iter().filter(|(k, _)| *k < 1000).cloned().collect())
                 }
                 other => other.clone(),
@@ -830,7 +901,7 @@ fn mutated_krn_manifests_decode_only_what_the_registry_allows() {
                 let expect = model.unwrap_or_else(|| {
                     panic!("case {case}: decoded a manifest the registry refuses: {doc:02x?}")
                 });
-                assert_eq!(decoded_as_model(&m), expect, "case {case}");
+                assert_eq!(krn_as_model(&m), expect, "case {case}");
                 // Without its extensions, the decoded manifest re-encodes to the document.
                 let tree = oracle(&doc).expect("accepted implies valid OCBOR-1");
                 let V::M(top) = &tree else { unreachable!() };
@@ -849,6 +920,136 @@ fn mutated_krn_manifests_decode_only_what_the_registry_allows() {
         }
     }
     reached.require("KRN manifest soak", &KRN_REFUSALS);
+    assert!(
+        reached.count("accepted") >= total as u64 / 20,
+        "only {} accepted",
+        reached.count("accepted")
+    );
+}
+
+// ------------------------------------------------------------------ EXE manifest soak
+
+const EXE_REFUSALS: [&str; 11] = [
+    "Ocbor",
+    "NotAMap",
+    "UnsupportedSchema",
+    "UnknownKey",
+    "KeyNotSupported",
+    "MissingKey",
+    "WrongType",
+    "InvalidValue",
+    "ReservedFeatureBits",
+    "IbtNotSupported",
+    "accepted",
+];
+
+/// A size in bytes near the bounds that errata EX3 sets.
+fn size(rng: &mut Rng) -> u64 {
+    match rng.below(8) {
+        0 => 0,
+        1 => 4095,
+        2 => 4097,
+        3 => 1 << 31,
+        4 => (1 << 31) + 4096,
+        5 => rng.edge_u64(),
+        _ => 4096 * (1 + rng.below(1 << 19) as u64),
+    }
+}
+
+/// One fault in the keys that only EXE has, or one that KRN's manifest can have too.
+fn exe_fault(entries: &mut Vec<(u64, V)>, rng: &mut Rng) {
+    match rng.below(10) {
+        0 => set(entries, 7, V::U(size(rng))),
+        1 | 2 => {
+            let Some((_, V::M(stack))) = entries.iter_mut().find(|(k, _)| *k == 8) else {
+                return;
+            };
+            let key = rng.pick(&[0, 1, 0, 1, 2, 4000]);
+            set(stack, key, V::U(size(rng)));
+            if rng.chance(10) {
+                stack.remove(rng.below(stack.len()));
+            }
+            stack.sort_by_key(|(k, _)| *k);
+        }
+        3 => {
+            let abi = V::A(vec![
+                V::U(rng.below(1 << 17) as u64),
+                V::U(rng.below(1 << 16) as u64),
+            ]);
+            set(entries, 6, abi);
+        }
+        4 => {
+            let key = rng.pick(&[6, 7, 8]);
+            let wrong = random_value(rng, 1);
+            set(entries, key, wrong);
+        }
+        // Errata EX3: reserved by name, with a content nobody has defined.
+        5 => {
+            let key = rng.pick(&[9, 10, 11]);
+            let content = random_value(rng, 2);
+            set(entries, key, content);
+        }
+        _ => return manifest_fault(entries, rng),
+    }
+    entries.sort_by_key(|(k, _)| *k);
+}
+
+/// `EXE_SEED`, case `n`, reproduces case `n` of the soak below.
+const EXE_SEED: u64 = 0x4558_454D_414E_4946; // "EXEMANIF"
+
+#[test]
+fn mutated_exe_manifests_decode_only_what_the_registry_allows() {
+    let standard = crate::tests_ocbor::map(&exe_entries());
+    let mut reached = Reached::default();
+    let total = cases(10_000);
+    for case in 0..total {
+        let mut rng = Rng::for_case(EXE_SEED, case);
+        let mut entries = entries_of(&standard);
+        for _ in 0..rng.below(5) {
+            exe_fault(&mut entries, &mut rng);
+        }
+        let mut doc = encoded(&V::M(entries));
+        if rng.chance(25) {
+            mutate(&mut doc, &mut rng);
+        } else if rng.chance(25) {
+            head_fault(&mut doc, &mut rng);
+        }
+
+        let tree = oracle(&doc).ok();
+        let model = tree.as_ref().and_then(model_exe);
+        match ExeManifest::decode(&doc) {
+            Ok(m) => {
+                reached.hit("accepted");
+                let expect = model.unwrap_or_else(|| {
+                    panic!("case {case}: decoded a manifest the registry refuses: {doc:02x?}")
+                });
+                assert_eq!(exe_as_model(&m), expect, "case {case}");
+                let Some(V::M(top)) = &tree else {
+                    unreachable!("accepted implies a map")
+                };
+                assert!(
+                    encode_exe(&m) == encoded(&V::M(without_extensions(top))),
+                    "case {case}: decoded fields do not re-encode to the document"
+                );
+            }
+            Err(e) => {
+                reached.hit(manifest_error_name(e));
+                assert!(
+                    model.is_none(),
+                    "case {case}: refused ({e:?}) a manifest the registry allows: {doc:02x?}"
+                );
+                // "Not supported" names a key that is there and that the registry reserves.
+                if let ManifestError::KeyNotSupported(path) = e {
+                    let Some(V::M(top)) = &tree else {
+                        unreachable!("the refusal comes after the OCBOR-1 checks")
+                    };
+                    assert!((9..=11).contains(&path.key), "case {case}: {path:?}");
+                    assert!(lookup(top, path.key).is_some(), "case {case}: {path:?}");
+                }
+            }
+        }
+    }
+    reached.require("EXE manifest soak", &EXE_REFUSALS);
     assert!(
         reached.count("accepted") >= total as u64 / 20,
         "only {} accepted",

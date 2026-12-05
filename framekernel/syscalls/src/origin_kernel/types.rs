@@ -14,7 +14,7 @@
 use super::super::oidl_rt as rt;
 
 /// This library's version: `(major, minor)` (§9).
-pub const VERSION: (u16, u16) = (0, 8);
+pub const VERSION: (u16, u16) = (0, 9);
 
 /// The rights of a new channel end: everything that applies to a channel (ADR-0005 P2, P8,
 /// amendment A1).
@@ -36,6 +36,11 @@ pub const MEMORY_OBJECT_RIGHTS: Rights = match Rights::from_bits(0x37) { Some(va
 /// makes one. At most one of them maps anything at a time: one whose display the kernel took back maps
 /// nothing more, and stays until it is closed.
 pub const DISPLAY_RIGHTS: Rights = match Rights::from_bits(0x4) { Some(value) => value, None => Rights::NONE };
+
+/// The rights of a handle to a sealed image (ADR-0005 K5): it can be read and executed through a
+/// mapping, as memory_map says, never written, and neither duplicated nor sent. The kernel makes every
+/// such handle; no call makes one.
+pub const SEALED_IMAGE_RIGHTS: Rights = match Rights::from_bits(0xd) { Some(value) => value, None => Rights::NONE };
 
 /// The rights of a new event (ADR-0005 C6; Amendment 7, F6).
 pub const EVENT_RIGHTS: Rights = match Rights::from_bits(0xf0) { Some(value) => value, None => Rights::NONE };
@@ -250,11 +255,15 @@ pub enum StartRole {
     /// The display, lent to this process: its entry's type is memory_object and its one right is
     /// map. A process that was not lent the display has no such entry.
     Display = 6,
+    /// The image of a program that the boot loader verified: its entry's type is memory_object and
+    /// its rights are sealed_image_rights (ADR-0005 K5). A process that was not given one has no such
+    /// entry.
+    Image = 7,
 }
 
 impl StartRole {
     /// Every member, in declaration order.
-    pub const ALL: [Self; 5] = [Self::Bootstrap, Self::SelfProcess, Self::SelfThread, Self::Directory, Self::Display];
+    pub const ALL: [Self; 6] = [Self::Bootstrap, Self::SelfProcess, Self::SelfThread, Self::Directory, Self::Display, Self::Image];
 
     /// The value on the wire or in a register.
     pub const fn raw(self) -> u32 {
@@ -274,6 +283,7 @@ impl StartRole {
             Self::SelfThread => "SELF_THREAD",
             Self::Directory => "DIRECTORY",
             Self::Display => "DISPLAY",
+            Self::Image => "IMAGE",
         }
     }
 
@@ -285,6 +295,7 @@ impl StartRole {
             Self::SelfThread => 3,
             Self::Directory => 3,
             Self::Display => 8,
+            Self::Image => 9,
         }
     }
 }
@@ -579,8 +590,8 @@ impl MapAccess {
     pub const READ: Self = Self(0x1);
     /// Write.
     pub const WRITE: Self = Self(0x2);
-    /// Execute: refused until the Code Integrity Table exists (ONBF §8.2), and an anonymous
-    /// object never has the right.
+    /// Execute: only of a sealed image that the Code Integrity Table lists, and only of the pages it
+    /// lists (ONBF §8.2; ADR-0005 K6). An anonymous object is never executable.
     pub const EXECUTE: Self = Self(0x4);
     /// No bits.
     pub const NONE: Self = Self(0);

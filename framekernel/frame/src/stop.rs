@@ -17,9 +17,10 @@
 //!   what is under it whole. The processor marks that it is in one, the handler reads the mark and
 //!   returns, and the section's end, some tens of microseconds later, halts the processor. It waits for
 //!   no lock inside, so nothing it needs is a stopped processor's.
-//! - **A processor that never came online is not asked and not waited for:** the one the boot
-//!   processor parked by INIT waits for a start-up message and takes no NMI. One already halted
-//!   with interrupts off (`cpu::halt`) answers like any other, since an NMI ends a `hlt`.
+//! - **A processor that never came online is not asked and not waited for:** one that the boot
+//!   processor gave up on waits for a start-up message, or it stops by itself (`smp`), and it has nothing
+//!   that a report needs. One that is online and halted with interrupts off (`cpu::halt`) answers like
+//!   any other, since an NMI ends a `hlt`.
 //! - **The boot processor runs from the start,** so one that fails while it is being started stops it, or,
 //!   if it fails before it can send an NMI, finds that the boot processor stops of itself where it waits
 //!   for it ([`give_way`]).

@@ -544,6 +544,14 @@ fn check_pair(
             first.name
         ));
     }
+    // TASKS item 250: nor the late processors' boot's, whose lines all say "late processor boot"
+    // (`late_ap::build` requires the text in its image).
+    if crate::bench::holds(&first.bytes, crate::late_ap::MARKER) {
+        return Err(format!(
+            "{} holds the text \"late processor boot\": the late processors' code reached an image a normal build makes (TASKS item 250, F2)",
+            first.name
+        ));
+    }
     // TASKS item 240: nor the alpha's, whose lines all say "alpha: the picture" (`alpha::build`
     // requires the text in its image).
     if crate::bench::holds(&first.bytes, crate::alpha::MARKER) {

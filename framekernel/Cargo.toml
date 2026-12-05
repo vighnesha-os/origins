@@ -31,6 +31,9 @@ origin-acpi-tables.workspace = true
 # item 63, step B3: the "AML interpreter" proof).
 origin-aml.workspace = true
 origin-boot-info.workspace = true
+# The Code Integrity Table computes each verified image's root from its page hashes (ADR-0002
+# Amendment 8, F4; TASKS item 245).
+onbf-merkle.workspace = true
 # The service directory's generated client and stub: the directory boot proof makes its ring-3
 # programs' messages with them (ipc_proof/directory.rs).
 origin-directory = { path = "../sdk/directory" }

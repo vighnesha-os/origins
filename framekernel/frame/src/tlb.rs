@@ -133,7 +133,7 @@ impl TlbHardware for Hardware {
 
 /// Turns on global pages on this processor and marks its CPU index, for the boot report.
 /// The proof counts only the processors online, so an AP that got this far but never came
-/// online (it was parked, `smp::park`) is not counted. `me` is this processor, read under its
+/// online (it refused, or was given up on) is not counted. `me` is this processor, read under its
 /// start-up flow's witness (ADR-0020 S3; TASKS item 93).
 ///
 /// # Safety

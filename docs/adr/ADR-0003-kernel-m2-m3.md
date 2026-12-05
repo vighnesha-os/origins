@@ -38,7 +38,7 @@ Power-of-two blocks of 16–2048 bytes in one-frame slabs, free blocks tracked b
 *Alternatives:* TSC-deadline mode (better; needs invariant-TSC and frequency discovery), HPET or ACPI PM timer calibration, 1 kHz ticks (QEMU TCG coalesced them; to reconsider on hardware).
 
 ### K6. SMP start-up: MADT-driven INIT-SIPI-SIPI with a W^X trampoline
-Only processors the MADT marks enabled are started, one at a time. The trampoline runs from a reserved frame remapped read/execute only while APs start; its mutable data is on a separate read/write frame. Each AP gets heap-allocated GDT, TSS (#DF stack) and kernel stack, shares the IDT, and enables x2APIC, SMEP and SMAP.
+Only processors the MADT marks enabled are started, one at a time. The trampoline runs from a reserved frame remapped read/execute only while APs start; its mutable data is on a separate read/write frame. (Since TASKS item 250, 2026-12-05, there are up to four such pairs of frames, in page tables of their own that stay: ADR-0008 C7's as-built note.) Each AP gets heap-allocated GDT, TSS (#DF stack) and kernel stack, shares the IDT, and enables x2APIC, SMEP and SMAP.
 *Alternatives:* broadcast INIT-SIPI (starts disabled CPUs: rejected); parallel start-up (faster boot; later, with per-AP trampoline data).
 
 ### K7. First scheduler: per-CPU round-robin, context = interrupt frame

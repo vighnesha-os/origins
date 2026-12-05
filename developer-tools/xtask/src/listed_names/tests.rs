@@ -135,40 +135,27 @@ fn the_framework_thread_exit_is_found_as_a_path_and_in_a_group() {
 
 /// ADR-0021 G2 and G4: whoever gives a process the screen is found, however it is written; talk
 /// about it is not.
+/// Each of [`IDENTIFIERS`] is found as a call, a path, an import under another name and a definition,
+/// and not in a comment, a string or a longer name.
 #[test]
-fn mapping_the_display_is_found_wherever_it_is_named() {
-    for text in [
-        "space.map_display(base, memory, || true)",
-        "UserSpace::map_display(&space, base, memory, held)",
-        "let map = UserSpace :: map_display;",
-    ] {
-        assert!(names_map_display(&lex::tokens(text)), "{text}");
-    }
-    for text in [
-        "//! `UserSpace::map_display` asks in the space's own turn",
-        "space.map_shared_run(base, frames)",
-        "MemoryObject::display(memory, loan)",
-    ] {
-        assert!(!names_map_display(&lex::tokens(text)), "{text}");
-    }
-}
-
-#[test]
-fn lending_the_display_is_found_wherever_it_is_named() {
-    for text in [
-        "display::lend_display(&process, com1)?;",
-        "use crate::display::{self, lend_display as give};",
-        "let give = crate :: display :: lend_display;",
-        "pub(crate) fn lend_display(process: &ObjectRef<Process>) {}",
-    ] {
-        assert!(names_lend_display(&lex::tokens(text)), "{text}");
-    }
-    for text in [
-        "// lend_display is the boot proof's alone",
-        "let s = \"lend_display\";",
-        "LENDING.lend().map_err(NotLent::Refused)?;",
-        "lend(com1, &ready, tsc_hz)",
-    ] {
-        assert!(!names_lend_display(&lex::tokens(text)), "{text}");
+fn an_identifier_of_its_own_is_found_wherever_it_is_named() {
+    for &Identifier { name, files, .. } in IDENTIFIERS {
+        assert!(!files.is_empty(), "{name}");
+        for text in [
+            format!("space.{name}(base, image)"),
+            format!("UserSpace :: {name}(&space, base)"),
+            format!("let f = crate::display::{name};"),
+            format!("use crate::display::{{self, {name} as give}};"),
+            format!("pub(crate) fn {name}(process: &ObjectRef<Process>) {{}}"),
+        ] {
+            assert!(names(&lex::tokens(&text), name), "{text}");
+        }
+        for text in [
+            format!("//! `UserSpace::{name}` asks in the space's own turn"),
+            format!("let s = \"{name}\";"),
+            format!("{name}_at(base); un{name}(base)"),
+        ] {
+            assert!(!names(&lex::tokens(&text), name), "{text}");
+        }
     }
 }

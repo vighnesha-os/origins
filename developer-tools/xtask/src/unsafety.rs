@@ -54,6 +54,9 @@ const KERNEL_LEAVES: &[&str] = &[
     // item 84).
     "firmware/acpi/spcr",
     "runtime/abi",
+    // The Merkle hashes the kernel's Code Integrity Table is checked with (ADR-0002 Amendment 8, F4;
+    // TASKS item 245): it forbids `unsafe`, and it parses nothing.
+    "runtime/onbf/merkle",
     "runtime/version",
     "sdk/directory",
     // The random-number generator's mechanism and policy (ADR-0016 R2): both forbid `unsafe`.
@@ -135,7 +138,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
     (
         "framekernel/frame/src/smp.rs",
-        "application-processor start-up: the real-mode trampoline, its data page, the AP entry",
+        "application-processor start-up: the real-mode trampoline, its slots' pages, the AP entry",
     ),
     (
         "framekernel/frame/src/stack.rs",
@@ -268,6 +271,9 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("origin-sync", &[]),
     ("origin-crypto", &[]),
     ("origin-random", &["origin-crypto"]),
+    // ONBF's page hashes and their root, which the Code Integrity Table computes again (ADR-0002
+    // Amendment 8, F4; TASKS item 245). Not the parser: the kernel parses no program's image.
+    ("onbf-merkle", &["origin-crypto"]),
     ("origin-syscalls", &[]),
     // The service directory's generated client and stub, which a boot proof uses.
     ("origin-directory", &[]),
@@ -295,6 +301,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     (
         "framekernel",
         &[
+            "onbf-merkle",
             "origin-abi",
             "origin-acpi-tables",
             "origin-aml",

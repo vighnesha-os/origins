@@ -407,7 +407,7 @@ fn boot(machine: &Machine, unsigned: &Path, base: &Settings) -> Result<Tables> {
         topology: machine.topology,
         ..base.clone()
     };
-    let (mut scenario, kernel) = crate::boot_test_scenarios(unsigned, &settings)?
+    let (mut scenario, kernel) = crate::boot_test_scenarios(unsigned, &settings, false)?
         .into_iter()
         .find(|(s, _)| s.label == crate::KERNEL_BOOT)
         .ok_or("boot-test has no kernel boot")?;

@@ -2,12 +2,11 @@
 
 use core::fmt;
 
-use onbf_format::{
-    Compression, Error as FormatError, Image, Integrity, Kind, KrnManifest, ManifestError,
-    NO_MERKLE, ParseOptions, Profile, Section,
-};
-use onbf_verify::{KrnBlockError, TrustedKey, VerifyError, verify_krn_block};
-use origin_crypto::{Sha256, Sha512};
+use onbf_format::{Error as FormatError, Image, KrnManifest, ManifestError, ParseOptions, Profile};
+use onbf_verify::{BlockError, TrustedKey, verify_krn_block};
+use origin_crypto::Sha256;
+
+use crate::image::{self, SectionFault, check_sections, sha512};
 
 /// Why the loader refused a kernel image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +20,7 @@ pub enum KernelError {
     /// The SHA-512 content digest does not match.
     ContentDigest,
     /// The signature block was refused (ADR-0002 B2 step 3).
-    Signature(KrnBlockError),
+    Signature(BlockError),
     /// The manifest section failed its SHA-256 check.
     ManifestDigest(FormatError),
     /// The manifest is invalid, or its entry point is not in executable code.
@@ -36,12 +35,8 @@ pub enum KernelError {
     /// The kernel needs CPU features beyond x86-64-v3; their CPUID tests are not
     /// implemented yet, so the loader fails closed.
     CpuFeatures(u64),
-    /// A section is compressed; the loader has no decompressor.
-    Compressed(u16),
-    /// A section's content does not match its SHA-256 digest or Merkle root.
-    SectionDigest(u16),
-    /// A MERKLE section is not the hash blocks of the section it serves.
-    MerkleBlocks(u16),
+    /// A section's bytes were refused.
+    Section(SectionFault),
 }
 
 impl fmt::Display for KernelError {
@@ -53,39 +48,9 @@ impl fmt::Display for KernelError {
             Self::Parse(e) => write!(f, "malformed image ({e:?})"),
             Self::NotKrn => f.write_str("not a KRN (Framekernel) image"),
             Self::ContentDigest => f.write_str("content digest (SHA-512) mismatch"),
-            Self::Signature(e) => match e {
-                KrnBlockError::Malformed(e) => write!(f, "malformed signature block ({e:?})"),
-                KrnBlockError::EntryCount(n) => write!(
-                    f,
-                    "the signature block holds {n} entries; a KRN image has exactly one"
-                ),
-                KrnBlockError::Role(role) => {
-                    write!(f, "the signature's role ({role:?}) is not origin-kernel")
-                }
-                KrnBlockError::ChainNotSupported => f.write_str(
-                    "the signature carries a certificate chain, which this loader cannot verify yet",
-                ),
-                KrnBlockError::UntrustedKey => {
-                    f.write_str("signed by a key this loader does not trust")
-                }
-                KrnBlockError::Entry(VerifyError::Digest) => f.write_str(
-                    "the signed statement does not name this image (its content digest differs)",
-                ),
-                KrnBlockError::Entry(VerifyError::Profile) => f.write_str(
-                    "the signed statement does not name this image (its profile is not KRN)",
-                ),
-                KrnBlockError::Entry(VerifyError::Ed25519(e)) => write!(
-                    f,
-                    "the Ed25519 signature does not verify over the statement ({e:?}): the signature or the statement was altered"
-                ),
-                KrnBlockError::Entry(VerifyError::MlDsa(e)) => write!(
-                    f,
-                    "the ML-DSA signature does not verify over the statement ({e:?}): the signature or the statement was altered"
-                ),
-                KrnBlockError::Entry(VerifyError::KeyId | VerifyError::KeyLength) => {
-                    f.write_str("a trust-store key does not fit this signature's suite")
-                }
-            },
+            Self::Signature(e) => {
+                image::say_block_error(f, e, "a KRN image", "KRN", "origin-kernel")
+            }
             Self::ManifestDigest(e) => write!(f, "manifest digest mismatch ({e:?})"),
             Self::Manifest(e) => write!(f, "invalid KRN manifest ({e:?})"),
             Self::BootInfoVersion { wanted, provided } => write!(
@@ -97,12 +62,7 @@ impl fmt::Display for KernelError {
                 f,
                 "kernel requires CPU features {bits:#x}; CPUID checks not implemented"
             ),
-            Self::Compressed(i) => write!(f, "section {i} is compressed"),
-            Self::SectionDigest(i) => write!(f, "section {i} does not match its digest"),
-            Self::MerkleBlocks(i) => write!(
-                f,
-                "section {i} (MERKLE) is not the hash blocks of the section it serves"
-            ),
+            Self::Section(e) => write!(f, "{e}"),
         }
     }
 }
@@ -117,14 +77,6 @@ pub struct Verified<'a> {
     /// The key ID of the verified signer, or `None` for an unsigned image, which only a
     /// developer-mode loader accepts.
     pub signer: Option<[u8; 32]>,
-}
-
-fn sha512(parts: &[&[u8]; 3]) -> [u8; 64] {
-    let mut h = Sha512::new();
-    for p in parts {
-        h.update(p);
-    }
-    h.finalize()
 }
 
 /// Runs the full verification chain on `bytes` (ADR-0002 B2). `developer_mode` allows an
@@ -171,46 +123,11 @@ pub fn verify<'a>(
         return Err(KernelError::CpuFeatures(manifest.cpu_features.0));
     }
 
-    check_sections(&image)?;
+    check_sections(&image).map_err(KernelError::Section)?;
     Ok(Verified {
         image,
         manifest,
         signer,
-    })
-}
-
-/// Checks every section against its digest, so that every byte of the image is verified
-/// before any of it is used (ONBF §4.5). A MERKLE section is not hashed on its own: it is
-/// compared with the hash blocks of the section it serves, which `parse` has shown exists and
-/// is unique (errata C9), in the pass that hashes that section.
-fn check_sections(image: &Image<'_>) -> Result<(), KernelError> {
-    for s in image.sections() {
-        if s.entry.kind() == Kind::Merkle {
-            continue;
-        }
-        if s.entry.compression != Compression::None {
-            return Err(KernelError::Compressed(s.index));
-        }
-        match s.entry.integrity {
-            Integrity::Sha256 if Sha256::digest(s.stored) == s.entry.digest => {}
-            Integrity::Merkle if s.entry.merkle_index != NO_MERKLE => check_tree(image, &s)?,
-            Integrity::Merkle if onbf_merkle::root(s.stored).is_ok_and(|r| r == s.entry.digest) => {
-            }
-            _ => return Err(KernelError::SectionDigest(s.index)),
-        }
-    }
-    Ok(())
-}
-
-/// Checks section `s`, whose tree has hash blocks, and its MERKLE section together.
-fn check_tree(image: &Image<'_>, s: &Section<'_>) -> Result<(), KernelError> {
-    let merkle = usize::try_from(s.entry.merkle_index)
-        .ok()
-        .and_then(|i| image.section(i))
-        .ok_or(KernelError::SectionDigest(s.index))?;
-    onbf_merkle::verify_tree(&s.entry.digest, s.stored, merkle.stored).map_err(|e| match e {
-        onbf_merkle::Error::HashMismatch { .. } => KernelError::MerkleBlocks(merkle.index),
-        _ => KernelError::SectionDigest(s.index),
     })
 }
 

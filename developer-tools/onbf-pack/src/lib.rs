@@ -1,9 +1,10 @@
 //! `onbf-pack`: converts `rust-lld` output into ONBF images (`docs/spec/ONBF.md` §6.1.2,
 //! owner decision D1). Host only; it is not part of the shipping OS.
 //!
-//! This version writes one profile, KRN (§6.5): [`krn::pack`] turns the Framekernel's
-//! ELF64 x86-64 PIE into an unsigned (developer-mode) KRN image. It also describes the programs
-//! the kernel carries in that image ([`carried`], ADR-0011 L1), which is no ONBF profile.
+//! It writes two profiles, each unsigned (developer mode) from an ELF64 x86-64 PIE: [`krn::pack`]
+//! turns the Framekernel into a KRN image (§6.5), and [`exe::pack`] a program into an EXE image
+//! (§6.1; errata EX3), with the table of its import slots beside it. It also describes the
+//! programs the kernel carries in its image ([`carried`], ADR-0011 L1), which is no ONBF profile.
 //!
 //! - [`elf`] reads the input against the conversion contract and rejects everything
 //!   outside it (§6.1.2 hard errors, ONBF-R11).
@@ -13,11 +14,11 @@
 //!   is anything but the generated system-call stubs (task S4-2; ADR-0011 L2 to L7).
 //! - [`relr`] encodes and decodes RELR relocations (§6.1).
 //! - [`ocbor`] writes canonical OCBOR-1 (§5).
-//! - [`krn`] builds the sections, lays out the container (errata C1–C4, C7, C10, C12,
-//!   C14, G4, G5), and verifies the result with `onbf-format` and `onbf-merkle` before
-//!   returning it ([`krn::verify`]).
-//! - [`sign`] signs a finished KRN image (§7.1–§7.2, S1–S4; CLAUDE.md §59) with an external
-//!   signer, and verifies the result with the boot loader's own signature code.
+//! - [`krn`] and [`exe`] build the sections, lay out the container (errata C1–C4, C7, C10, C12,
+//!   C14, G4, G5), and verify the result with `onbf-format` and `onbf-merkle` before
+//!   returning it ([`krn::verify`], [`exe::verify`]).
+//! - [`sign`] signs a finished image (§7.1–§7.2, S1–S4; errata EX2; CLAUDE.md §59) with an
+//!   external signer, and verifies the result with the boot loader's own signature code.
 //!
 //! Packing is deterministic: the same ELF bytes and options always give the same image,
 //! with no timestamps, host paths or other environment input (ONBF-R9, CLAUDE.md §75).
@@ -51,6 +52,8 @@ pub mod carried;
 mod container;
 pub mod corelib;
 pub mod elf;
+pub mod exe;
+mod image;
 pub mod krn;
 pub mod ocbor;
 pub mod relr;
@@ -60,6 +63,7 @@ pub mod toolchain;
 use core::fmt;
 
 pub use elf::ElfError;
+pub use exe::{ExeOptions, PackedExe, Stack};
 pub use krn::{KrnOptions, Packed, VerifyError};
 pub use relr::RelrError;
 pub use sign::{HostKey, NewKey, Random, RandomError, SignError, SignOptions, Signer};
@@ -96,6 +100,20 @@ pub enum Error {
     Elf(ElfError),
     /// `cpu_features` sets bits outside the registry (`0x3F`); the value is those bits.
     CpuFeatures(u64),
+    /// The first thread's stack is not one errata EX3 allows.
+    Stack(Stack),
+    /// The ELF input is not a program `onbf-pack` can lay out.
+    Program(carried::CarriedError),
+    /// More segments than an EXE may have (Appendix A); the value is how many.
+    TooManySegments(usize),
+    /// A program's executable segment takes more memory than its code, padded to a whole page
+    /// (ADR-0002 Amendment 8, F4).
+    ExecutableMemory {
+        /// What the segment takes in memory, in bytes.
+        memory: u64,
+        /// What its padded code is, in bytes.
+        pages: u64,
+    },
     /// The toolchain description is missing or invalid.
     Toolchain(ToolchainError),
     /// The container could not be laid out.
@@ -111,6 +129,22 @@ impl fmt::Display for Error {
             Self::CpuFeatures(bits) => write!(
                 f,
                 "cpu features {bits:#x} are not in the registry (allowed bits: 0x3f)"
+            ),
+            Self::Stack(s) => write!(
+                f,
+                "a stack of {:#x} bytes with {:#x} committed: each is a whole number of 4096-byte pages, at least one and at most 2 GiB, and no more is committed than reserved",
+                s.reserve, s.commit
+            ),
+            Self::Program(e) => write!(f, "{e}"),
+            Self::TooManySegments(n) => {
+                write!(
+                    f,
+                    "{n} segments; a program has at most 16 (ONBF Appendix A)"
+                )
+            }
+            Self::ExecutableMemory { memory, pages } => write!(
+                f,
+                "the executable segment takes {memory:#x} bytes of memory and has {pages:#x} bytes of pages in the file; a program's code has no zero-filled tail"
             ),
             Self::Toolchain(e) => write!(f, "{e}"),
             Self::Layout(e) => write!(f, "layout: {e}"),

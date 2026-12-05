@@ -9,9 +9,19 @@ use crate::*;
 
 pub(crate) const MANIFEST: u32 = 0x0001;
 pub(crate) const STRINGS: u32 = 0x0002;
+pub(crate) const RESOURCES: u32 = 0x0003;
 pub(crate) const SEGMENT: u32 = 0x0010;
+pub(crate) const RELOCS: u32 = 0x0011;
 pub(crate) const IMPORTS: u32 = 0x0012;
+pub(crate) const EXPORTS: u32 = 0x0013;
+pub(crate) const TLS: u32 = 0x0014;
+pub(crate) const UNWIND: u32 = 0x0015;
+pub(crate) const IMAGE_FS: u32 = 0x0020;
+pub(crate) const PAYLOAD: u32 = 0x0030;
+pub(crate) const FIRMWARE: u32 = 0x0040;
 pub(crate) const MERKLE: u32 = 0x00F0;
+pub(crate) const DEBUG_LINK: u32 = 0x00F1;
+pub(crate) const DWARF: u32 = 0x00F2;
 pub(crate) const REQ: u32 = Flags::REQUIRED;
 pub(crate) const MAP: u32 = Flags::MAPPABLE;
 pub(crate) const R: u32 = Flags::READ;
@@ -192,6 +202,16 @@ impl Builder {
     }
 }
 
+/// The smallest image `profile` allows: a manifest, and, in the three profiles that hold code, one
+/// segment of zero-filled memory (§6.1, errata A11).
+pub(crate) fn smallest(profile: u16) -> Builder {
+    let mut b = Builder::minimal(profile);
+    if matches!(profile, 1 | 2 | 6) {
+        b.sections.push(Sec::segment(R | W, 0, 0, 4096, NO_MERKLE));
+    }
+    b
+}
+
 pub(crate) fn entry(i: usize) -> usize {
     128 + 128 * i
 }
@@ -289,10 +309,207 @@ fn content_digest_covers_header_and_table_but_not_signature_location() {
 #[test]
 fn every_profile_accepts_a_minimal_image() {
     for profile in 1..=8u16 {
-        let img = Builder::minimal(profile).build();
+        let img = smallest(profile).build();
         let image = parse(&img).unwrap_or_else(|e| panic!("profile {profile}: {e:?}"));
         assert_eq!(image.header().profile as u16, profile);
     }
+}
+
+/// §6.1 for EXE and LIB, and errata A11 for KRN: a profile that holds code holds at least one
+/// segment. A profile that may hold none needs none, and the rule does not depend on what else
+/// the table has.
+#[test]
+fn a_profile_that_holds_code_needs_a_segment() {
+    for profile in 1..=8u16 {
+        let mut b = Builder::minimal(profile);
+        let want = matches!(profile, 1 | 2 | 6).then_some(Error::NoSegment);
+        for options in [strict(), dev(), nested()] {
+            let img = b.build();
+            assert_eq!(Image::parse(&img, options).err(), want, "profile {profile}");
+        }
+        if want.is_some() {
+            b.sections.push(Sec::plain(RELOCS, 8));
+            assert_eq!(
+                parse(&b.build()).err(),
+                want,
+                "profile {profile}, with RELOCS"
+            );
+        }
+    }
+}
+
+/// Every kind with a profile it is allowed in, MANIFEST aside: the cases of errata A21 and A25.
+const KIND_IN: [(u32, Profile); 14] = [
+    (STRINGS, Profile::App),
+    (RESOURCES, Profile::App),
+    (SEGMENT, Profile::Krn),
+    (RELOCS, Profile::Krn),
+    (IMPORTS, Profile::Lib),
+    (EXPORTS, Profile::Lib),
+    (TLS, Profile::Lib),
+    (UNWIND, Profile::Lib),
+    (IMAGE_FS, Profile::App),
+    (PAYLOAD, Profile::Pkg),
+    (FIRMWARE, Profile::Drv),
+    (MERKLE, Profile::App),
+    (DEBUG_LINK, Profile::Krn),
+    (DWARF, Profile::Sym),
+];
+
+/// Errata A25's nine kinds, by name.
+const AT_MOST_ONE: [u32; 9] = [
+    STRINGS, RESOURCES, RELOCS, IMPORTS, EXPORTS, TLS, UNWIND, IMAGE_FS, DEBUG_LINK,
+];
+
+/// `n` sections of `kind` after what its profile needs, and the index of the first of them.
+fn with_kind(kind: u32, profile: Profile, n: usize) -> (Builder, usize) {
+    let mut b = smallest(profile as u16);
+    let first = b.sections.len();
+    b.sections
+        .extend((0..n).map(|i| Sec::plain(kind, 8 + 8 * i)));
+    (b, first)
+}
+
+/// Errata A25: a table holds at most one section of nine kinds, and the others may repeat. One of
+/// each of the nine is fine, and what comes between two of a kind does not hide the second.
+#[test]
+fn nine_kinds_appear_once_at_most() {
+    for (kind, profile) in KIND_IN {
+        if matches!(kind, SEGMENT | MERKLE) {
+            continue; // their repeats are in `segments_and_hash_blocks_repeat`
+        }
+        let (one, _) = with_kind(kind, profile, 1);
+        assert!(parse(&one.build()).is_ok(), "one of kind {kind:#x}");
+        let (mut two, first) = with_kind(kind, profile, 2);
+        let repeated = |index: usize| {
+            AT_MOST_ONE
+                .contains(&kind)
+                .then_some(sec(index as u16, SectionError::Repeated(kind)))
+        };
+        assert_eq!(
+            parse(&two.build()).err(),
+            repeated(first + 1),
+            "two of kind {kind:#x}"
+        );
+        // Another allowed section between the two.
+        let between = match profile {
+            Profile::App if kind != RESOURCES => RESOURCES,
+            Profile::App => STRINGS,
+            Profile::Krn if kind != RELOCS => RELOCS,
+            Profile::Krn => UNWIND,
+            Profile::Lib if kind != RELOCS => RELOCS,
+            _ => continue,
+        };
+        two.sections.insert(first + 1, Sec::plain(between, 8));
+        assert_eq!(
+            parse(&two.build()).err(),
+            repeated(first + 2),
+            "two of kind {kind:#x}, {between:#x} between them"
+        );
+    }
+    // All of one profile's, once each.
+    let mut b = smallest(Profile::Lib as u16);
+    for kind in [RELOCS, IMPORTS, EXPORTS, TLS, UNWIND, DEBUG_LINK] {
+        b.sections.push(Sec::plain(kind, 8));
+    }
+    assert!(parse(&b.build()).is_ok());
+}
+
+/// Errata A25's other side for the two kinds that point at each other: a table holds as many
+/// segments, and as many of their hash-block sections, as the program needs.
+#[test]
+fn segments_and_hash_blocks_repeat() {
+    let b = Builder {
+        profile: Profile::Krn as u16,
+        sections: vec![
+            Sec::manifest(),
+            Sec::segment(R | X, 5000, 0, 8192, 2),
+            Sec::merkle(1),
+            Sec::segment(R, 5000, 8192, 8192, 4),
+            Sec::merkle(1),
+            Sec::segment(R | W, 100, 16384, 4096, NO_MERKLE),
+        ],
+        signature: Some(vec![0x5A; 64]),
+    };
+    assert_eq!(parse(&b.build()).err(), None);
+}
+
+/// Errata A21: a SEGMENT must be MAPPABLE, an IMAGE_FS may be, and nothing else may be. Each image
+/// is laid out as MAPPABLE asks and protected as errata C8 asks. So only this rule refuses it, but
+/// for the two kinds whose integrity is fixed: MERKLE, which the malicious corpus also has with its
+/// own, and MANIFEST, which no integrity lets be mapped.
+#[test]
+fn only_segments_and_filesystem_images_are_mappable() {
+    for (kind, profile) in KIND_IN {
+        if kind == SEGMENT {
+            continue; // always MAPPABLE, as every image here shows
+        }
+        let (b, index) = mapped(kind, profile);
+        let want = (kind != IMAGE_FS).then_some(sec(index, SectionError::MappableNotAllowed));
+        assert_eq!(parse(&b.build()).err(), want, "kind {kind:#x}");
+    }
+    let mut b = smallest(Profile::App as u16);
+    b.sections[0].flags |= MAP;
+    b.sections[0].integrity = 1;
+    assert_eq!(
+        parse(&b.build()).err(),
+        Some(sec(0, SectionError::MappableNotAllowed))
+    );
+    // A mapped filesystem image in each profile that holds one, small and with hash blocks, and
+    // covered by a verified parent.
+    for profile in [Profile::App, Profile::Drv] {
+        let (small, index) = mapped(IMAGE_FS, profile);
+        assert_eq!(parse(&small.build()).err(), None, "{profile:?}");
+        let mut large = small.clone();
+        let fs = &mut large.sections[usize::from(index)];
+        fs.stored = vec![0x44; 5000];
+        fs.merkle_index = u32::from(index) + 1;
+        large.sections.push(Sec::merkle(1));
+        assert_eq!(parse(&large.build()).err(), None, "{profile:?}");
+        let mut inner = small.unsigned();
+        for s in &mut inner.sections {
+            if s.kind == IMAGE_FS {
+                s.integrity = 3;
+                s.digest = [0; 32];
+            }
+        }
+        assert_eq!(
+            Image::parse(&inner.build(), nested()).err(),
+            None,
+            "{profile:?}"
+        );
+    }
+}
+
+/// One MAPPABLE section of `kind`, with integrity 1, after what its profile needs.
+fn mapped(kind: u32, profile: Profile) -> (Builder, u16) {
+    let (mut b, index) = with_kind(kind, profile, 1);
+    b.sections[index].flags |= MAP;
+    b.sections[index].integrity = 1;
+    (b, index as u16)
+}
+
+/// Errata A27: what is compressed is at least one frame, so a compressed section stores at least
+/// one byte, whatever it says it holds.
+#[test]
+fn a_compressed_section_stores_at_least_one_byte() {
+    for content in [1u64, 5000, 1 << 40] {
+        assert_eq!(
+            parse(&compressed(0, content).build()).err(),
+            Some(sec(1, SectionError::EmptySection)),
+            "{content}"
+        );
+        assert!(parse(&compressed(1, content).build()).is_ok(), "{content}");
+    }
+}
+
+/// An application image with one compressed section: `stored` bytes that say they hold `content`.
+fn compressed(stored: usize, content: u64) -> Builder {
+    let (mut b, index) = with_kind(STRINGS, Profile::App, 1);
+    b.sections[index].stored = vec![0x44; stored];
+    b.sections[index].compression = 1;
+    b.sections[index].content_size = Some(content);
+    b
 }
 
 #[test]
@@ -332,7 +549,7 @@ fn unknown_kinds_are_rejected_with_or_without_required() {
 /// Errata C14: only a SEGMENT may be empty, and only as zero-filled memory (bss).
 #[test]
 fn only_segments_may_be_empty() {
-    let mut b = Builder::minimal(Profile::Exe as u16);
+    let mut b = Builder::minimal(Profile::App as u16);
     b.sections.push(Sec::plain(STRINGS, 0));
     assert_eq!(
         parse(&b.build()).err(),
@@ -560,7 +777,7 @@ fn section_cases() -> Vec<Case> {
     let e1 = entry(1);
     let e2 = entry(2);
     let e3 = entry(3);
-    vec![
+    let mut cases = vec![
         (
             "unknown flag bit",
             mutated(|i| put32(i, e1 + 4, MAP | R | X | 0x40)),
@@ -643,7 +860,7 @@ fn section_cases() -> Vec<Case> {
         (
             "empty STRINGS section (errata C14)",
             {
-                let mut b = Builder::minimal(Profile::Exe as u16);
+                let mut b = Builder::minimal(Profile::App as u16);
                 b.sections.push(Sec::plain(STRINGS, 0));
                 b.build()
             },
@@ -743,10 +960,10 @@ fn section_cases() -> Vec<Case> {
         (
             // Found by the multi-fault soak: flipping MAPPABLE alone misaligns this section,
             // so only a layout that also page-aligns it reaches the rule.
-            "MAPPABLE MERKLE section (errata C8)",
+            "MAPPABLE MERKLE section (errata A21)",
             built(|b| b.sections[2].flags |= MAP),
             s,
-            sec(2, E::IntegrityNotAllowed(2)),
+            sec(2, E::MappableNotAllowed),
         ),
         (
             // Found by the multi-fault soak: needs MAPPABLE and Merkle integrity together.
@@ -998,7 +1215,7 @@ fn section_cases() -> Vec<Case> {
         (
             "no manifest",
             {
-                let mut b = Builder::minimal(Profile::Exe as u16);
+                let mut b = Builder::minimal(Profile::App as u16);
                 b.sections[0] = Sec::plain(STRINGS, 8);
                 b.build()
             },
@@ -1011,7 +1228,55 @@ fn section_cases() -> Vec<Case> {
             s,
             Error::TooManySegments,
         ),
-    ]
+        (
+            "EXE with no segment (§6.1)",
+            Builder::minimal(Profile::Exe as u16).build(),
+            s,
+            Error::NoSegment,
+        ),
+        (
+            "LIB with no segment (§6.1)",
+            Builder::minimal(Profile::Lib as u16).build(),
+            s,
+            Error::NoSegment,
+        ),
+        (
+            "KRN with no segment (errata A11)",
+            Builder::minimal(Profile::Krn as u16).build(),
+            s,
+            Error::NoSegment,
+        ),
+        (
+            "compressed section that stores no bytes (errata A27)",
+            compressed(0, 5000).build(),
+            s,
+            sec(1, E::EmptySection),
+        ),
+    ];
+    // Errata A21 and A25, one case for each kind they name. DWARF's MAPPABLE case is above.
+    for (kind, profile) in KIND_IN {
+        if !matches!(kind, SEGMENT | IMAGE_FS | DWARF) {
+            let (b, index) = mapped(kind, profile);
+            cases.push((
+                "MAPPABLE on a kind that is never mapped (errata A21)",
+                b.build(),
+                s,
+                sec(index, E::MappableNotAllowed),
+            ));
+        }
+    }
+    for (kind, profile) in KIND_IN {
+        if AT_MOST_ONE.contains(&kind) {
+            let (b, first) = with_kind(kind, profile, 2);
+            cases.push((
+                "a second section of a kind that appears once at most (errata A25)",
+                b.build(),
+                s,
+                sec(first as u16 + 1, E::Repeated(kind)),
+            ));
+        }
+    }
+    cases
 }
 
 /// A manifest plus `n` one-page bss segments laid out back to back in memory.
@@ -1058,7 +1323,7 @@ fn malicious_corpus_is_rejected_with_the_right_error() {
         cases.len(),
         failures.join("\n")
     );
-    assert!(cases.len() >= 65, "corpus has {} cases", cases.len());
+    assert!(cases.len() >= 110, "corpus has {} cases", cases.len());
 }
 
 // ------------------------------------------------------------------ the N-version corpus
@@ -1261,7 +1526,7 @@ fn krn_entry_must_point_into_executable_code() {
         assert_eq!(krn.check_against(&image), want, "entry {entry:#x}");
     }
     // The same manifest inside an EXE image is not a kernel.
-    let mut b = Builder::minimal(Profile::Exe as u16);
+    let mut b = smallest(Profile::Exe as u16);
     let doc = crate::tests_ocbor::krn_manifest_bytes();
     b.sections[0].digest = sha256(&doc);
     b.sections[0].stored = doc;

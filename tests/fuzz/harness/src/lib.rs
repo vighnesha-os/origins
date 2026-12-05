@@ -4,7 +4,8 @@
 //!
 //! - **Writers** turn the fuzzer's bytes into well-formed or nearly well-formed inputs, through
 //!   an [`arbitrary::Unstructured`]: an ONBF image with its layout and digests sealed
-//!   ([`onbf::image`]), an OCBOR-1 document ([`ocbor::item`], [`ocbor::krn_manifest`]), a
+//!   ([`onbf::image`]), an OCBOR-1 document ([`ocbor::item`], [`ocbor::krn_manifest`],
+//!   [`ocbor::exe_manifest`]), a
 //!   signature block ([`signature::block`]) and an AML term list ([`aml::definition_block`]).
 //!   A fuzzer that mutates bytes rarely gets past a digest or a length field; these let it
 //!   reach the code behind them. Each writer can also break what it writes, so the refusals
@@ -111,7 +112,9 @@ pub fn nversion_built_dir() -> std::path::PathBuf {
 }
 
 /// The written inputs of the seeds under `seeds`, as `<stem>-NNNN.<extension>`, numbered from 1
-/// in each target's seeds' order. `examples/seeds.rs` writes them into [`nversion_built_dir`],
+/// in each target's seeds' order. Only the seeds named `seed-*` are taken: the EXE images that
+/// `onbf_image_built`'s `exe-*` seeds write are in `onbf_image`'s own seeds, which the
+/// comparison reads already (TASKS item 238). `examples/seeds.rs` writes them into [`nversion_built_dir`],
 /// and the harness's test `the_nversion_built_inputs_are_current` checks them.
 pub fn nversion_built(seeds: &std::path::Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::new();
@@ -119,6 +122,11 @@ pub fn nversion_built(seeds: &std::path::Path) -> std::io::Result<Vec<(String, V
         let mut paths = std::fs::read_dir(seeds.join(target))?
             .map(|e| e.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
+        paths.retain(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("seed-"))
+        });
         paths.sort();
         let mut n = 0u32;
         for path in paths {

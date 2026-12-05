@@ -15,36 +15,17 @@
 //! are added by a later tool.
 
 use core::fmt;
-use std::collections::BTreeMap;
 
-use onbf_format::{
-    Flags, Image, Kind, KrnManifest, ManifestError, NO_MERKLE, ParseOptions, Profile, Section,
-};
-use onbf_merkle::Shape;
-use origin_crypto::{Sha256, Sha512};
+use onbf_format::{ExecutableError, Flags, Kind, KrnManifest, ManifestError, Profile};
+use origin_crypto::Sha256;
 
-use crate::container::{self, SectionSpec};
 use crate::elf::{self, Elf, LoadSegment, Permissions};
+pub use crate::image::kind;
+use crate::image::{self, SegmentSpec};
 use crate::ocbor::Value;
 use crate::relr::{self, RelrError};
 use crate::toolchain::Toolchain;
 use crate::{Error, LayoutError};
-
-/// Section kinds this module writes (ONBF §4.4).
-pub mod kind {
-    /// MANIFEST.
-    pub const MANIFEST: u32 = 0x0001;
-    /// SEGMENT.
-    pub const SEGMENT: u32 = 0x0010;
-    /// RELOCS.
-    pub const RELOCS: u32 = 0x0011;
-    /// MERKLE.
-    pub const MERKLE: u32 = 0x00F0;
-}
-
-const INTEGRITY_SHA256: u8 = 0;
-const INTEGRITY_MERKLE: u8 = 1;
-const INTEGRITY_HASH_BLOCKS: u8 = 2;
 
 /// Every CPU feature bit the registry defines (`docs/spec/ONBF-manifest-keys.md`, K3).
 pub const KNOWN_CPU_FEATURES: u64 = onbf_format::CpuFeatures::KNOWN;
@@ -83,6 +64,13 @@ pub enum VerifyError {
     Container(onbf_format::Error),
     /// The profile is not KRN.
     NotKrn,
+    /// The profile is not EXE.
+    NotExe,
+    /// An EXE has no pages that the boot loader would list as executable (ADR-0002 Amendment 8,
+    /// F4).
+    Executable(ExecutableError),
+    /// `onbf-format` rejects an EXE's RELOCS.
+    RelocsContent(onbf_format::RelocsError),
     /// The section order is not MANIFEST, SEGMENT…, RELOCS, MERKLE….
     Layout(&'static str),
     /// A section kind `onbf-pack` does not write.
@@ -126,6 +114,18 @@ impl fmt::Display for VerifyError {
         match self {
             Self::Container(e) => write!(f, "onbf-format rejects the image: {e:?}"),
             Self::NotKrn => f.write_str("the profile is not KRN"),
+            Self::NotExe => f.write_str("the profile is not EXE"),
+            Self::Executable(ExecutableError::Segments(n)) => {
+                write!(f, "{n} executable segments; a program has exactly one")
+            }
+            Self::Executable(ExecutableError::Shared) => f.write_str(
+                "the file's pages of the executable segment are not that segment's alone",
+            ),
+            Self::Executable(ExecutableError::Memory { memory, pages }) => write!(
+                f,
+                "the executable segment takes {memory:#x} bytes of memory, and the file holds {pages:#x} of them"
+            ),
+            Self::RelocsContent(e) => write!(f, "onbf-format rejects RELOCS: {e:?}"),
             Self::Layout(why) => write!(f, "section layout: {why}"),
             Self::UnexpectedSection { index, kind } => {
                 write!(
@@ -201,14 +201,6 @@ pub struct VerifiedKrn {
     pub relocations: Vec<u64>,
 }
 
-fn sha512_parts(parts: &[&[u8]; 3]) -> [u8; 64] {
-    let mut h = Sha512::new();
-    for part in parts {
-        h.update(part);
-    }
-    h.finalize()
-}
-
 /// The section flags for a segment's permissions.
 fn segment_flags(segment: &LoadSegment) -> u32 {
     let base = Flags::REQUIRED | Flags::MAPPABLE | Flags::READ;
@@ -222,31 +214,21 @@ fn segment_flags(segment: &LoadSegment) -> u32 {
 
 /// The KRN manifest (`docs/spec/ONBF-manifest-keys.md`).
 fn manifest(build_id: [u8; 32], entry: u64, options: &KrnOptions) -> Value {
-    let toolchain = BTreeMap::from([
-        (0, Value::Text(options.toolchain.rustc.clone())),
-        (1, Value::Text(options.toolchain.rustc_commit.clone())),
-        (2, Value::Text(options.toolchain.llvm.clone())),
-        (
-            3,
-            Value::Bytes(Sha256::digest(options.flags.as_bytes()).to_vec()),
-        ),
-    ]);
-    let cet = BTreeMap::from([(0, Value::Bool(true)), (1, Value::Bool(false))]);
-    Value::Map(BTreeMap::from([
-        (0, Value::Unsigned(1)),
-        (1, Value::Bytes(build_id.to_vec())),
-        (2, Value::Map(toolchain)),
-        (3, Value::Unsigned(options.cpu_features)),
-        (4, Value::Map(cet)),
-        (5, Value::Unsigned(entry)),
-        (
-            24,
-            Value::Array(vec![
-                Value::Unsigned(u64::from(origin_version::BOOT_INFO_MAJOR)),
-                Value::Unsigned(u64::from(origin_version::BOOT_INFO_MINOR)),
-            ]),
-        ),
-    ]))
+    let mut keys = image::shared_keys(
+        build_id,
+        entry,
+        &options.toolchain,
+        &options.flags,
+        options.cpu_features,
+    );
+    keys.insert(
+        24,
+        Value::Array(vec![
+            Value::Unsigned(u64::from(origin_version::BOOT_INFO_MAJOR)),
+            Value::Unsigned(u64::from(origin_version::BOOT_INFO_MINOR)),
+        ]),
+    );
+    Value::Map(keys)
 }
 
 /// Segment contents: the file bytes of each `PT_LOAD`, with each RELA addend written into
@@ -297,93 +279,25 @@ pub fn pack(file: &[u8], options: &KrnOptions) -> Result<Packed, Error> {
     let slots: Vec<u64> = elf.relocations.iter().map(|r| r.slot).collect();
     let words = relr::encode(&slots).map_err(|e| Error::Layout(LayoutError::Relr(e)))?;
 
-    let mut build_id = Sha256::new();
-    for c in &contents {
-        build_id.update(c);
-    }
-    let manifest_bytes = manifest(build_id.finalize(), elf.entry, options).encode();
-
-    // Table indices: MANIFEST, segments, RELOCS (if any), then the MERKLE sections.
-    let segment_count = contents.len();
-    let has_relocs = !words.is_empty();
-    let mut next_merkle = segment_count
-        .checked_add(1)
-        .and_then(|n| n.checked_add(usize::from(has_relocs)))
-        .ok_or(Error::Layout(LayoutError::TooManySections))?;
-    // Non-segment sections have mem_offset 0 and mem_size = content_size (errata C7).
-    let byte_len =
-        |b: &[u8]| u64::try_from(b.len()).map_err(|_| Error::Layout(LayoutError::TooLarge));
-    let mut sections = vec![SectionSpec {
-        kind: kind::MANIFEST,
-        flags: Flags::REQUIRED,
-        digest: Sha256::digest(&manifest_bytes),
-        mem_size: byte_len(&manifest_bytes)?,
-        content: manifest_bytes,
-        mem_offset: 0,
-        integrity: INTEGRITY_SHA256,
-        merkle_index: NO_MERKLE,
-    }];
-    let mut merkle_sections = Vec::new();
-    for (segment, content) in elf.segments.iter().zip(contents) {
-        let merkle_err = |e| Error::Layout(LayoutError::Merkle(e));
-        let shape = Shape::new(byte_len(&content)?).map_err(merkle_err)?;
-        let (root, merkle_index) = if shape.hash_blocks() == 0 {
-            (onbf_merkle::root(&content).map_err(merkle_err)?, NO_MERKLE)
-        } else {
-            let size = usize::try_from(shape.hash_blocks_len())
-                .map_err(|_| Error::Layout(LayoutError::TooLarge))?;
-            let mut blocks = vec![0u8; size];
-            let root = onbf_merkle::build(&content, &mut blocks).map_err(merkle_err)?;
-            merkle_sections.push(SectionSpec {
-                kind: kind::MERKLE,
-                flags: Flags::REQUIRED,
-                content: blocks,
-                mem_offset: 0,
-                mem_size: shape.hash_blocks_len(),
-                integrity: INTEGRITY_HASH_BLOCKS,
-                merkle_index: NO_MERKLE,
-                digest: [0; 32],
-            });
-            let index = u32::try_from(next_merkle)
-                .map_err(|_| Error::Layout(LayoutError::TooManySections))?;
-            next_merkle = next_merkle
-                .checked_add(1)
-                .ok_or(Error::Layout(LayoutError::TooManySections))?;
-            (root, index)
-        };
-        sections.push(SectionSpec {
-            kind: kind::SEGMENT,
+    let segments: Vec<SegmentSpec> = elf
+        .segments
+        .iter()
+        .zip(contents)
+        .map(|(segment, content)| SegmentSpec {
             flags: segment_flags(segment),
-            content,
-            mem_offset: segment.vaddr,
+            rva: segment.vaddr,
             mem_size: segment.mapped_size,
-            integrity: INTEGRITY_MERKLE,
-            merkle_index,
-            digest: root,
-        });
-    }
-    if has_relocs {
-        let bytes = relr::words_to_bytes(&words);
-        sections.push(SectionSpec {
-            kind: kind::RELOCS,
-            flags: Flags::REQUIRED,
-            digest: Sha256::digest(&bytes),
-            mem_size: byte_len(&bytes)?,
-            content: bytes,
-            mem_offset: 0,
-            integrity: INTEGRITY_SHA256,
-            merkle_index: NO_MERKLE,
-        });
-    }
-    sections.append(&mut merkle_sections);
-
-    let bytes = container::write(Profile::Krn, &sections).map_err(Error::Layout)?;
-    let verified = verify(&bytes).map_err(Error::Verify)?;
-    check_matches(&verified, &elf, &sections, &slots, options).map_err(Error::Verify)?;
+            content,
+        })
+        .collect();
+    let manifest_bytes = manifest(image::build_id(&segments), elf.entry, options).encode();
+    let written = image::write(Profile::Krn, manifest_bytes, &segments, &words)?;
+    let verified = verify(&written.bytes).map_err(Error::Verify)?;
+    check_matches(&verified, &elf, &segments, &slots, options).map_err(Error::Verify)?;
     Ok(Packed {
-        bytes,
-        sections: sections.len(),
-        segments: segment_count,
+        bytes: written.bytes,
+        sections: written.sections,
+        segments: segments.len(),
         relocations: slots.len(),
     })
 }
@@ -392,7 +306,7 @@ pub fn pack(file: &[u8], options: &KrnOptions) -> Result<Packed, Error> {
 fn check_matches(
     v: &VerifiedKrn,
     elf: &Elf,
-    sections: &[SectionSpec],
+    segments: &[SegmentSpec],
     slots: &[u64],
     options: &KrnOptions,
 ) -> Result<(), VerifyError> {
@@ -409,11 +323,10 @@ fn check_matches(
     if v.flags_digest != Sha256::digest(options.flags.as_bytes()) {
         return Err(mismatch("flags digest"));
     }
-    let specs = sections.iter().filter(|s| s.kind == kind::SEGMENT);
-    if v.segments.len() != elf.segments.len() || specs.clone().count() != v.segments.len() {
+    if v.segments.len() != elf.segments.len() || segments.len() != v.segments.len() {
         return Err(mismatch("segment count"));
     }
-    for ((got, want), elf_segment) in v.segments.iter().zip(specs).zip(&elf.segments) {
+    for ((got, want), elf_segment) in v.segments.iter().zip(segments).zip(&elf.segments) {
         let same = got.rva == elf_segment.vaddr
             && got.mem_size == elf_segment.mapped_size
             && got.flags == segment_flags(elf_segment)
@@ -421,53 +334,6 @@ fn check_matches(
         if !same {
             return Err(mismatch("segment contents or placement"));
         }
-    }
-    Ok(())
-}
-
-/// Checks the section order `onbf-pack` writes: MANIFEST, then at least one SEGMENT, then
-/// RELOCS (optional), then MERKLE sections in the order of the segments they serve.
-fn check_order(sections: &[Section<'_>]) -> Result<(), VerifyError> {
-    // Phases: 0 MANIFEST, 1 SEGMENT, 2 RELOCS, 3 MERKLE. Only 1 and 3 repeat.
-    let mut phase: Option<u8> = None;
-    let mut last_merkle: Option<u32> = None;
-    for s in sections {
-        let p = match s.entry.kind() {
-            Kind::Manifest => 0,
-            Kind::Segment => 1,
-            Kind::Relocs => 2,
-            Kind::Merkle => 3,
-            _ => {
-                return Err(VerifyError::UnexpectedSection {
-                    index: s.index,
-                    kind: s.entry.kind,
-                });
-            }
-        };
-        let in_order = match phase {
-            None => p == 0,
-            // RELOCS and MERKLE need a SEGMENT before them.
-            Some(prev) => (p > prev && (prev >= 1 || p == 1)) || (p == prev && (p == 1 || p == 3)),
-        };
-        if !in_order {
-            return Err(VerifyError::Layout(
-                "sections must be MANIFEST, SEGMENT..., RELOCS, MERKLE...",
-            ));
-        }
-        phase = Some(p);
-        if p == 1 && s.entry.merkle_index != NO_MERKLE {
-            if last_merkle.is_some_and(|m| s.entry.merkle_index <= m) {
-                return Err(VerifyError::Layout(
-                    "MERKLE sections must follow the order of their segments",
-                ));
-            }
-            last_merkle = Some(s.entry.merkle_index);
-        }
-    }
-    if phase.is_none_or(|p| p == 0) {
-        return Err(VerifyError::Layout(
-            "a KRN image needs at least one SEGMENT",
-        ));
     }
     Ok(())
 }
@@ -496,62 +362,22 @@ fn writable_slot(segments: &[VerifiedSegment], slot: u64) -> bool {
 /// - the RELOCS SHA-256, its decoding, its canonical encoding, and every slot.
 pub fn verify(bytes: &[u8]) -> Result<VerifiedKrn, VerifyError> {
     use VerifyError as V;
-    let options = ParseOptions {
-        developer_mode: true,
-        ..ParseOptions::default()
-    };
-    let image = Image::parse(bytes, options).map_err(V::Container)?;
-    image
-        .verify_content_digest(sha512_parts)
-        .map_err(V::Container)?;
-    if image.header().profile != Profile::Krn {
+    let opened = image::open(bytes)?;
+    if opened.image.header().profile != Profile::Krn {
         return Err(V::NotKrn);
     }
-    let sections: Vec<Section<'_>> = image.sections().collect();
-    check_order(&sections)?;
-
-    let manifest_section = image.manifest().ok_or(V::Layout("no MANIFEST"))?;
-    manifest_section
-        .verify_sha256(Sha256::digest)
-        .map_err(V::Container)?;
-    let manifest = KrnManifest::decode(manifest_section.stored).map_err(V::Manifest)?;
-    manifest.check_against(&image).map_err(V::Manifest)?;
-
-    let mut build_id = Sha256::new();
-    let mut segments = Vec::new();
-    for s in sections.iter().filter(|s| s.entry.kind() == Kind::Segment) {
-        let root = onbf_merkle::root(s.stored).map_err(V::Merkle)?;
-        if root != s.entry.digest {
-            return Err(V::SegmentRoot { index: s.index });
-        }
-        if s.entry.merkle_index != NO_MERKLE {
-            let merkle = usize::try_from(s.entry.merkle_index)
-                .ok()
-                .and_then(|i| image.section(i))
-                .ok_or(V::MerkleBlocks { index: s.index })?;
-            let shape = Shape::new(s.entry.content_size).map_err(V::Merkle)?;
-            let len = usize::try_from(shape.hash_blocks_len())
-                .map_err(|_| V::MerkleBlocks { index: s.index })?;
-            let mut expected = vec![0u8; len];
-            onbf_merkle::build(s.stored, &mut expected).map_err(V::Merkle)?;
-            if expected != merkle.stored {
-                return Err(V::MerkleBlocks { index: s.index });
-            }
-        }
-        build_id.update(s.stored);
-        segments.push(VerifiedSegment {
-            index: s.index,
-            rva: s.entry.mem_offset,
-            mem_size: s.entry.mem_size,
-            flags: s.entry.flags.0,
-            content: s.stored.to_vec(),
-        });
-    }
-    if build_id.finalize() != manifest.build_id {
+    let manifest = KrnManifest::decode(opened.manifest()?).map_err(V::Manifest)?;
+    manifest.check_against(&opened.image).map_err(V::Manifest)?;
+    let (segments, build_id) = opened.segments()?;
+    if build_id != manifest.build_id {
         return Err(V::BuildId);
     }
 
-    let relocations = match sections.iter().find(|s| s.entry.kind() == Kind::Relocs) {
+    let relocations = match opened
+        .sections
+        .iter()
+        .find(|s| s.entry.kind() == Kind::Relocs)
+    {
         None => Vec::new(),
         Some(r) => {
             r.verify_sha256(Sha256::digest).map_err(V::Container)?;
@@ -569,7 +395,7 @@ pub fn verify(bytes: &[u8]) -> Result<VerifiedKrn, VerifyError> {
 
     let t = manifest.toolchain;
     Ok(VerifiedKrn {
-        sections: sections.len(),
+        sections: opened.sections.len(),
         entry: manifest.entry,
         build_id: manifest.build_id,
         toolchain: Toolchain {

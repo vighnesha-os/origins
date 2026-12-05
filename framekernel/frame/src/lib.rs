@@ -54,6 +54,7 @@ pub mod once;
 pub mod pci;
 pub mod percpu;
 pub mod reserved;
+pub mod sealedpage;
 pub mod speculation;
 pub mod stackpaint;
 pub mod stalls;
@@ -94,6 +95,8 @@ pub mod port;
 pub mod proof_programs;
 #[cfg(target_os = "none")]
 pub mod random;
+#[cfg(target_os = "none")]
+pub mod sealed;
 #[cfg(target_os = "none")]
 pub mod smp;
 #[cfg(target_os = "none")]

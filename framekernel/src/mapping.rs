@@ -6,9 +6,11 @@
 //!
 //! - **A request** names what a mapping allows (read, and at most one of write and execute),
 //!   the object's pages it maps, and where: at random, or at a fixed address. Write with execute,
-//!   or no read, is `invalid_args`; execute is `access_denied`, since no anonymous object holds
-//!   the right (C6, C7); a right the handle lacks is `access_denied`; a range outside the object
-//!   or the user half, or not in whole pages, is `invalid_args`.
+//!   or no read, is `invalid_args`; a right the handle lacks is `access_denied`; a range outside
+//!   the object or the user half, or not in whole pages, is `invalid_args`.
+//! - **Execute is a sealed object's alone** (K6): of an image the Code Integrity Table lists, and
+//!   wholly inside its executable range. Anything else asked with execute is `access_denied`, and
+//!   so is write of a sealed object ([`Kind::Sealed`]).
 //! - **A process's mappings** are whole: unmap and protect act on exactly one (C7). A record is
 //!   reserved, busy, before its pages are mapped, and is busy again while it changes, so the
 //!   address space's own work runs with none of these records' locks held. An unmap or protect
@@ -43,28 +45,32 @@ pub const PLACE_LOW: u64 = 0x0000_1000_0000_0000;
 /// One past the last address a random placement uses.
 pub const PLACE_HIGH: u64 = 0x0000_7000_0000_0000;
 
-/// What a mapping allows. In this version nothing is executable (C7), so these are all there is.
+/// What a mapping allows. Write and execute are never together (P7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Allow {
     /// Read only.
     Read,
     /// Read and write.
     ReadWrite,
+    /// Read and execute: a sealed object's alone (K6; [`Kind::Sealed`]).
+    ReadExecute,
 }
 
 impl Allow {
     /// What the definition's `map_access` bits ask for. Write with execute, no read, or a bit
-    /// this version does not define is `InvalidArgs`; execute is `AccessDenied`.
+    /// this version does not define is `InvalidArgs`.
     pub const fn from_bits(bits: u32) -> Result<Self, Error> {
         let write = bits & map_access::WRITE != 0;
         let execute = bits & map_access::EXECUTE != 0;
-        if bits & !map_access::ALL != 0 || bits & map_access::READ == 0 || (write && execute) {
+        if bits & !map_access::ALL != 0 || bits & map_access::READ == 0 {
             return Err(Error::InvalidArgs);
         }
-        if execute {
-            return Err(Error::AccessDenied);
+        match (write, execute) {
+            (true, true) => Err(Error::InvalidArgs),
+            (true, false) => Ok(Self::ReadWrite),
+            (false, true) => Ok(Self::ReadExecute),
+            (false, false) => Ok(Self::Read),
         }
-        Ok(if write { Self::ReadWrite } else { Self::Read })
     }
 
     /// The rights a handle needs to map this.
@@ -72,6 +78,7 @@ impl Allow {
         match self {
             Self::Read => origin_abi::rights::READ,
             Self::ReadWrite => origin_abi::rights::READ | origin_abi::rights::WRITE,
+            Self::ReadExecute => origin_abi::rights::READ | origin_abi::rights::EXECUTE,
         }
     }
 
@@ -79,7 +86,9 @@ impl Allow {
     pub const fn within(self, other: Self) -> bool {
         matches!(
             (self, other),
-            (Self::Read, _) | (Self::ReadWrite, Self::ReadWrite)
+            (Self::Read, _)
+                | (Self::ReadWrite, Self::ReadWrite)
+                | (Self::ReadExecute, Self::ReadExecute)
         )
     }
 }
@@ -95,22 +104,56 @@ pub enum Kind {
     /// other right, and `map` gives the one mapping there is: the whole of it, read and write,
     /// in its holder's own space.
     Display,
+    /// An image whose pages cannot change, each checked before it is entered (K5). Nothing of it is
+    /// ever mapped writable (K6).
+    Sealed {
+        /// What the Code Integrity Table says of the image at this moment: the one run of its pages
+        /// that may be mapped executable, as the first of them and how many. `None` if the table
+        /// does not list it.
+        executable: Option<(u64, u64)>,
+    },
 }
 
 impl Kind {
     /// The rights a handle to it needs for a mapping that allows `allow`.
     pub const fn needs(self, allow: Allow) -> u32 {
         match self {
-            Self::Frames => allow.needs(),
+            Self::Frames | Self::Sealed { .. } => allow.needs(),
             Self::Display => origin_abi::rights::MAP,
         }
+    }
+
+    /// Whether a mapping of this kind of object ever allows `allow`, whatever its handle has: only
+    /// a sealed object's executes, and a sealed object's never writes (K6).
+    const fn ever(self, allow: Allow) -> bool {
+        match allow {
+            Allow::Read => true,
+            Allow::ReadWrite => !matches!(self, Self::Sealed { .. }),
+            Allow::ReadExecute => matches!(self, Self::Sealed { .. }),
+        }
+    }
+
+    /// Whether the `pages` pages from `first` may be mapped to allow `allow`: a mapping that
+    /// executes lies wholly inside the run the Code Integrity Table lists (K6). So an image's
+    /// headers and data are never executable, though they lie in the same object as its code.
+    fn lists(self, allow: Allow, first: u64, pages: u64) -> bool {
+        let Self::Sealed { executable } = self else {
+            return true;
+        };
+        allow != Allow::ReadExecute
+            || executable.is_some_and(|(from, count)| {
+                first
+                    .checked_sub(from)
+                    .and_then(|into| into.checked_add(pages))
+                    .is_some_and(|end| end <= count)
+            })
     }
 
     /// Whether a mapping that allows `allow`, of `pages` pages from `first`, is one this kind of
     /// object of `object_pages` pages has at all.
     const fn offers(self, allow: Allow, first: u64, pages: u64, object_pages: u64) -> bool {
         match self {
-            Self::Frames => true,
+            Self::Frames | Self::Sealed { .. } => true,
             Self::Display => {
                 matches!(allow, Allow::ReadWrite) && first == 0 && pages == object_pages
             }
@@ -120,12 +163,12 @@ impl Kind {
     /// Whether it may be mapped into a process other than the caller, through a handle to that
     /// process.
     pub const fn maps_into_others(self) -> bool {
-        matches!(self, Self::Frames)
+        !matches!(self, Self::Display)
     }
 
     /// Whether what a mapping of it allows may be reduced afterwards.
     pub const fn can_protect(self) -> bool {
-        matches!(self, Self::Frames)
+        !matches!(self, Self::Display)
     }
 }
 
@@ -211,8 +254,9 @@ pub struct Asked {
 }
 
 /// Checks `request` against an object of `kind` and `object_pages` pages held with the rights
-/// `held`, in this order: what it allows, the handle's rights for that, the range in the object
-/// and whether the kind offers it, then the placement.
+/// `held`, in this order: what it allows and whether the kind ever does, the handle's rights for
+/// that, the range in the object, whether it may be executable and whether the kind offers it, then
+/// the placement.
 ///
 /// The pages it returns are inside the object, and a fixed address's run inside the user half,
 /// on a wrongly guessed path too (ADR-0017 Z9): everything the map then looks up by them
@@ -220,7 +264,7 @@ pub struct Asked {
 pub fn check(kind: Kind, request: &Request, object_pages: u64, held: u32) -> Result<Asked, Error> {
     let allow = Allow::from_bits(request.access)?;
     let needs = kind.needs(allow);
-    if held & needs != needs {
+    if !kind.ever(allow) || held & needs != needs {
         return Err(Error::AccessDenied);
     }
     let first = whole_pages(request.offset)?;
@@ -237,6 +281,9 @@ pub fn check(kind: Kind, request: &Request, object_pages: u64, held: u32) -> Res
     // too; the check above has refused whatever these would.
     let pages = at_most(pages, object_pages).ok_or(Error::InvalidArgs)?;
     let first = at_most(first, object_pages - pages).ok_or(Error::InvalidArgs)?;
+    if !kind.lists(allow, first, pages) {
+        return Err(Error::AccessDenied);
+    }
     if !kind.offers(allow, first, pages, object_pages) {
         return Err(Error::InvalidArgs);
     }
@@ -641,8 +688,7 @@ mod tests {
         assert_eq!(Allow::from_bits(RW), Ok(Allow::ReadWrite));
         assert_eq!(
             Allow::from_bits(map_access::READ | map_access::EXECUTE),
-            Err(Error::AccessDenied),
-            "nothing is executable in this version"
+            Ok(Allow::ReadExecute)
         );
         for bad in [
             0,
@@ -658,10 +704,13 @@ mod tests {
 
     #[test]
     fn protect_may_only_reduce() {
-        assert!(Allow::Read.within(Allow::Read));
-        assert!(Allow::Read.within(Allow::ReadWrite));
-        assert!(Allow::ReadWrite.within(Allow::ReadWrite));
-        assert!(!Allow::ReadWrite.within(Allow::Read));
+        use Allow::{Read, ReadExecute, ReadWrite};
+        for new in [Read, ReadWrite, ReadExecute] {
+            for old in [Read, ReadWrite, ReadExecute] {
+                let within = new == Read || new == old;
+                assert_eq!(new.within(old), within, "{new:?} of {old:?}");
+            }
+        }
     }
 
     #[test]
@@ -1366,11 +1415,105 @@ mod tests {
         );
     }
 
-    /// Only ordinary memory is mapped into another process, or reduced afterwards.
+    /// The display alone is not mapped into another process, nor reduced afterwards.
     #[test]
     fn the_display_stays_in_its_holder_s_space_as_it_was_mapped() {
-        assert!(Kind::Frames.maps_into_others() && Kind::Frames.can_protect());
+        for kind in [Kind::Frames, SEALED, UNLISTED] {
+            assert!(kind.maps_into_others() && kind.can_protect(), "{kind:?}");
+        }
         assert!(!Kind::Display.maps_into_others() && !Kind::Display.can_protect());
+    }
+
+    /// An image of ten pages, of which the table lists four from the fourth as executable.
+    const SEALED: Kind = Kind::Sealed {
+        executable: Some((3, 4)),
+    };
+    /// The same image with its root not in the table.
+    const UNLISTED: Kind = Kind::Sealed { executable: None };
+    const IMAGE_PAGES: u64 = 10;
+    const IMAGE_RIGHTS: u32 = rights::READ | rights::MAP | rights::EXECUTE;
+    const RX: u32 = map_access::READ | map_access::EXECUTE;
+
+    /// Every run of a sealed object's pages, asked read-only and executable, against K6 written out
+    /// page by page: each page inside the object, and for execute each page one the table lists.
+    #[test]
+    fn a_sealed_object_executes_only_its_listed_pages() {
+        for first in 0..=IMAGE_PAGES + 1 {
+            for pages in 1..=IMAGE_PAGES + 2 {
+                let inside = first + pages <= IMAGE_PAGES;
+                let listed = (first..first + pages).all(|page| (3..7).contains(&page));
+                for (kind, access, right) in [
+                    (SEALED, map_access::READ, true),
+                    (SEALED, RX, listed),
+                    (UNLISTED, map_access::READ, true),
+                    (UNLISTED, RX, false),
+                ] {
+                    let asked = request(access, 0, first * PAGE, pages * PAGE, 0);
+                    let got = check(kind, &asked, IMAGE_PAGES, IMAGE_RIGHTS);
+                    let want = match (inside, right) {
+                        (false, _) => Err(Error::InvalidArgs),
+                        (true, false) => Err(Error::AccessDenied),
+                        (true, true) => Ok((first, pages)),
+                    };
+                    let got = got.map(|a| (a.first, a.pages));
+                    assert_eq!(got, want, "{kind:?} {access:#b} {first}+{pages}");
+                }
+            }
+        }
+    }
+
+    /// What no handle and no table can give: write of a sealed object, execute of anything else,
+    /// and the two together (K6, P7). Each with every right there is.
+    #[test]
+    fn no_right_makes_a_sealed_object_writable_or_another_executable() {
+        let ask = |kind, access| {
+            let asked = request(access, 0, 3 * PAGE, PAGE, 0);
+            check(kind, &asked, IMAGE_PAGES, rights::ALL).map(|a| a.allow)
+        };
+        assert_eq!(ask(SEALED, RX), Ok(Allow::ReadExecute));
+        assert_eq!(ask(SEALED, RW), Err(Error::AccessDenied));
+        assert_eq!(ask(UNLISTED, RW), Err(Error::AccessDenied));
+        assert_eq!(ask(Kind::Frames, RW), Ok(Allow::ReadWrite));
+        assert_eq!(ask(Kind::Frames, RX), Err(Error::AccessDenied));
+        assert_eq!(ask(Kind::Display, RX), Err(Error::AccessDenied));
+        for kind in [SEALED, UNLISTED, Kind::Frames, Kind::Display] {
+            assert_eq!(ask(kind, RW | map_access::EXECUTE), Err(Error::InvalidArgs));
+        }
+    }
+
+    /// A sealed object's handle maps it read-only with `read`, and executable with `execute` too.
+    #[test]
+    fn a_sealed_object_needs_the_rights_its_mapping_gives() {
+        let ask = |access, held| {
+            check(
+                SEALED,
+                &request(access, 0, 3 * PAGE, PAGE, 0),
+                IMAGE_PAGES,
+                held,
+            )
+            .is_ok()
+        };
+        assert!(ask(map_access::READ, rights::READ));
+        assert!(!ask(map_access::READ, rights::EXECUTE));
+        assert!(ask(RX, rights::READ | rights::EXECUTE));
+        assert!(!ask(RX, rights::READ));
+        assert!(!ask(RX, rights::EXECUTE));
+    }
+
+    /// A run the table should never list, at the numbers' end, lists nothing it does not hold.
+    #[test]
+    fn a_listed_run_past_what_can_be_counted_is_not_wrapped() {
+        let lists = |executable, first, pages| {
+            let kind = Kind::Sealed {
+                executable: Some(executable),
+            };
+            kind.lists(Allow::ReadExecute, first, pages)
+        };
+        assert!(lists((u64::MAX - 1, 1), u64::MAX - 1, 1));
+        assert!(!lists((u64::MAX - 1, 1), u64::MAX - 1, 2));
+        assert!(!lists((u64::MAX, 3), 1, 1));
+        assert!(!lists((2, u64::MAX), 3, u64::MAX));
+        assert!(!lists((5, 0), 5, 1));
     }
 }
 

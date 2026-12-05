@@ -364,7 +364,7 @@ pub enum ElfError {
     TooManyProgramHeaders,
     /// `PT_INTERP` (ONBF §6.1.2).
     Interp,
-    /// `PT_TLS`: thread-local storage is not part of the KRN contract.
+    /// `PT_TLS`: thread-local storage is not supported, in a kernel or in a program (errata EX3).
     Tls,
     /// `PT_GNU_RELRO` is not a whole number of pages at the start of one R+W `PT_LOAD`.
     RelroRange {
@@ -543,7 +543,7 @@ impl fmt::Display for ElfError {
             ),
             E::TooManyProgramHeaders => f.write_str("e_phnum is PN_XNUM; too many program headers"),
             E::Interp => f.write_str("PT_INTERP is not allowed (ONBF §6.1.2)"),
-            E::Tls => f.write_str("PT_TLS is not allowed in a KRN image"),
+            E::Tls => f.write_str("PT_TLS: thread-local storage is not supported"),
             E::RelroRange { start, size } => write!(
                 f,
                 "PT_GNU_RELRO {start:#x}+{size:#x} is not whole pages at the start of one R+W PT_LOAD"

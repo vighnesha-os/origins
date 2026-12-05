@@ -31,8 +31,8 @@ use origin_frame::sync::SpinLock;
 use origin_frame::userspace::UserSpace;
 
 use super::{
-    AT, DISPLAY, DrawsForEver, KERNEL, PATIENCE, PRESENT, Ready, WHOLE, WRITE, all_zero, close,
-    draw_for_ever, h, kernel_channel, lend, map, program, readable, tell, unmap_mapping,
+    AT, DISPLAY, DrawsForEver, KERNEL, PATIENCE, PRESENT, Ready, WHOLE, WRITE, all_of, all_zero,
+    close, draw_for_ever, h, kernel_channel, lend, map, program, readable, tell, unmap_mapping,
     with_the_console,
 };
 use crate::console::{Console, LENDING};
@@ -126,7 +126,7 @@ fn recalled(
     let drew = program.draws();
     let DrawsForEver(ready) = program;
     let taken = display::recall() && LENDING.state() == State::Stranded;
-    let ended = ready.gone(tsc_hz, 10) && ready.faulted(memory.pages(), WRITE, PRESENT);
+    let ended = ready.gone(tsc_hz, 10) && ready.faulted(&all_of(memory.pages()), WRITE, PRESENT);
     let seen = look(com1, other, tsc_hz);
     Some(say(
         com1,
@@ -169,7 +169,7 @@ fn unmapped(
     let told = tell(&kernel, go);
     let ended = ready.gone(tsc_hz, 20) && ready.process.ending() == Some(Ending::Exited(0));
     let timed_out = told && ready.right();
-    ready.explain(com1, "unmapping");
+    ready.explain(com1, "display", "unmapping");
     let seen = look(com1, other, tsc_hz);
     Some(say(
         com1,
@@ -203,7 +203,7 @@ fn during_a_change(
     drop(space);
     sched::yield_until(with_the_console, tsc_hz, 10);
     let back = with_the_console();
-    let ended = ready.gone(tsc_hz, 10) && ready.faulted(memory.pages(), WRITE, PRESENT);
+    let ended = ready.gone(tsc_hz, 10) && ready.faulted(&all_of(memory.pages()), WRITE, PRESENT);
     let ok = drew && nobody && refused && back && ended;
     let _ = writeln!(
         com1,

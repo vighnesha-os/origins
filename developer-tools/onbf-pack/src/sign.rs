@@ -1,4 +1,8 @@
-//! Signing a KRN image on the build host (ONBF §7.1–§7.2, encodings S1–S4; CLAUDE.md §59).
+//! Signing an image on the build host (ONBF §7.1–§7.2, encodings S1–S4; CLAUDE.md §59): a KRN
+//! image in the role `origin-kernel` ([`sign_krn`]), or an EXE image that the boot loader reads, in
+//! the role `origin-boot-program` ([`sign_program`]; errata EX2). The caller says which by the
+//! function it calls. Neither looks at the image to learn its role or its profile, and each
+//! refuses an image of the other's.
 //!
 //! `onbf-pack` builds the statement, the entry and the block itself, and then verifies the
 //! result with the code the boot loader runs. The two signatures come from a [`Signer`]:
@@ -25,10 +29,13 @@ use std::collections::BTreeMap;
 use onbf_format::signature::{self, Role, Suite};
 use onbf_format::{Image, ParseOptions, Profile, SMALL_ALIGN, ocbor};
 use onbf_sign::{ed25519, mldsa87, wipe};
-use onbf_verify::{KrnBlockError, PublicKey, TrustedKey, key_id, verify_krn_block};
+use onbf_verify::{
+    BlockError, PublicKey, TrustedKey, key_id, verify_krn_block, verify_program_block,
+};
 use origin_crypto::{MLDSA87_SIGNATURE_BYTES, Sha256, Sha512};
 
 use crate::container::{align_up, put};
+use crate::exe;
 use crate::krn::{self, VerifyError};
 use crate::ocbor::Value;
 
@@ -148,8 +155,13 @@ pub enum SignError {
     Io(String),
     /// The input image is already signed.
     AlreadySigned,
-    /// The input is not a valid unsigned KRN image.
+    /// The input is not a valid unsigned image of the profile to sign.
     Input(VerifyError),
+    /// A program's ID is not printable ASCII (S3).
+    Id,
+    /// The key is neither of the two TEST-ONLY keys, and nothing else signs an image that is to be
+    /// refused.
+    NotTestKey,
     /// The signed image failed its in-process verification: the signer returned something
     /// the loader will refuse.
     SelfCheck(SelfCheckError),
@@ -161,9 +173,9 @@ pub enum SelfCheckError {
     /// The container is refused outside developer mode.
     Container(onbf_format::Error),
     /// The signature block is refused.
-    Block(KrnBlockError),
-    /// The finished image fails the KRN checks.
-    Krn(VerifyError),
+    Block(BlockError),
+    /// The finished image fails its profile's checks.
+    Image(VerifyError),
 }
 
 impl fmt::Display for SignError {
@@ -176,7 +188,9 @@ impl fmt::Display for SignError {
             }
             Self::Io(why) => write!(f, "{why}"),
             Self::AlreadySigned => f.write_str("the input image is already signed"),
-            Self::Input(e) => write!(f, "the input is not a valid unsigned KRN image: {e}"),
+            Self::Input(e) => write!(f, "the input is not a valid unsigned image to sign: {e}"),
+            Self::Id => f.write_str("the program's ID is not printable ASCII, or is empty"),
+            Self::NotTestKey => f.write_str("not a TEST-ONLY key of boot/uefi/trust"),
             Self::SelfCheck(e) => write!(f, "self-check failed, nothing written: {e:?}"),
         }
     }
@@ -202,7 +216,8 @@ const TEST_KEY_FILE_MAGIC: [u8; 8] = *b"ONBFTKEY";
 /// before anything is signed with it.
 pub const KEY_FILE_BYTES: usize = 8 + 32 + 32 + 32;
 
-/// An `origin-kernel` signing key on the build host: a development key. A release signing key
+/// A signing key on the build host: a development key. The role it signs in is the caller's to
+/// name, and a trust store's entry holds it to one role. A release signing key
 /// belongs in an HSM (ONBF §7.2, CLAUDE.md §60). It signs with ML-DSA's hedge from the
 /// caller's [`Random`].
 pub struct HostKey {
@@ -423,23 +438,63 @@ pub fn new_test_key(label: &str) -> NewKey {
     key
 }
 
+/// The loader's check of one purpose's signature block: the block, the trust store and the image's
+/// content digest, to the signer's key ID.
+type VerifyBlock = fn(&[u8], &[TrustedKey<'_>], &[u8; 64]) -> Result<[u8; 32], BlockError>;
+
+/// What a signature says an image is.
+#[derive(Clone, Copy)]
+struct Claim {
+    role: Role,
+    profile: Profile,
+}
+
+/// What an image is signed as, which [`sign_krn`] and [`sign_program`] name between them: the
+/// claim, and the loader's check and the image's check for it.
+struct Purpose {
+    claim: Claim,
+    verify_block: VerifyBlock,
+    verify_image: fn(&[u8]) -> Result<(), VerifyError>,
+}
+
+/// The kernel (ONBF §7.5).
+const KERNEL: Purpose = Purpose {
+    claim: Claim {
+        role: Role::Kernel,
+        profile: Profile::Krn,
+    },
+    verify_block: verify_krn_block,
+    verify_image: |bytes| krn::verify(bytes).map(drop),
+};
+
+/// A program that the boot loader reads (errata EX2).
+const BOOT_PROGRAM: Purpose = Purpose {
+    claim: Claim {
+        role: Role::BootProgram,
+        profile: Profile::Exe,
+    },
+    verify_block: verify_program_block,
+    verify_image: |bytes| exe::verify(bytes).map(drop),
+};
+
 /// The statement (S3).
-fn statement(digest: &[u8; 64], id: &str, version: &str, time: u64) -> Value {
+fn statement(claim: Claim, digest: &[u8; 64], id: &str, version: &str, time: u64) -> Value {
     Value::Map(BTreeMap::from([
         (0, Value::Unsigned(1)),
-        (1, Value::Unsigned(Profile::Krn as u64)),
+        (1, Value::Unsigned(claim.profile as u64)),
         (2, Value::Bytes(digest.to_vec())),
         (3, Value::Text(id.to_string())),
         (4, Value::Text(version.to_string())),
-        (5, Value::Unsigned(Role::Kernel as u64)),
+        (5, Value::Unsigned(claim.role as u64)),
         (6, Value::Unsigned(time)),
     ]))
 }
 
-/// One entry of the block (§7.1): role `origin-kernel`, suite OSS-1R, no chain (errata V1).
-fn entry(key_id: &[u8; 32], statement: Value, signatures: &Signatures) -> Value {
+/// One entry of the block (§7.1): the claim's role, suite OSS-1R, which the kernel and a program are
+/// both signed with (§7.2; errata EX4), and no chain (errata V1).
+fn entry(claim: Claim, key_id: &[u8; 32], statement: Value, signatures: &Signatures) -> Value {
     Value::Map(BTreeMap::from([
-        (1, Value::Unsigned(Role::Kernel as u64)),
+        (1, Value::Unsigned(claim.role as u64)),
         (2, Value::Unsigned(Suite::Oss1R as u64)),
         (3, Value::Bytes(key_id.to_vec())),
         (4, Value::Array(Vec::new())),
@@ -479,11 +534,11 @@ fn attach(image: &[u8], block: &[u8]) -> Result<Vec<u8>, SignError> {
 }
 
 /// Re-verifies a finished image with the code a loader outside developer mode runs: the
-/// container and content digest, the signature block, and every section (`krn::verify`). The
-/// loader's own further limits are not repeated here: an image that asks for `cpu_features` it
-/// cannot test yet, or a boot-info version it does not provide, can be signed and still be
-/// refused at boot (ADR-0002 B2 steps 4 and 5).
-fn self_check(signed: &[u8], keys: &PublicKeys) -> Result<(), SelfCheckError> {
+/// container and content digest, the signature block, and every section (the purpose's own
+/// check). The loader's own further limits are not repeated here: an image that asks for
+/// `cpu_features` it cannot test yet, or a boot-info version it does not provide, can be signed
+/// and still be refused at boot (ADR-0002 B2 steps 4 and 5).
+fn self_check(purpose: &Purpose, signed: &[u8], keys: &PublicKeys) -> Result<(), SelfCheckError> {
     let image = Image::parse(signed, ParseOptions::default()).map_err(SelfCheckError::Container)?;
     image
         .verify_content_digest(|parts| {
@@ -495,26 +550,69 @@ fn self_check(signed: &[u8], keys: &PublicKeys) -> Result<(), SelfCheckError> {
         })
         .map_err(SelfCheckError::Container)?;
     let store = [TrustedKey {
-        role: Role::Kernel,
+        role: purpose.claim.role,
         key: keys.as_public_key(),
     }];
     let block = image
         .signature_block()
-        .ok_or(SelfCheckError::Block(KrnBlockError::EntryCount(0)))?;
-    verify_krn_block(block, &store, &image.header().content_digest)
+        .ok_or(SelfCheckError::Block(BlockError::EntryCount(0)))?;
+    (purpose.verify_block)(block, &store, &image.header().content_digest)
         .map_err(SelfCheckError::Block)?;
-    krn::verify(signed).map_err(SelfCheckError::Krn)?;
-    Ok(())
+    (purpose.verify_image)(signed).map_err(SelfCheckError::Image)
 }
 
-/// Signs a complete unsigned KRN image and returns the signed image, after verifying its
-/// signature block and sections with the loader's code ([`self_check`]). The signer's private
-/// key never reaches this function.
+/// Signs a complete unsigned KRN image, in the role `origin-kernel`, and returns the signed image,
+/// after verifying its signature block and sections with the loader's code ([`self_check`]). The
+/// signer's private key never reaches this function.
+///
+/// # Errors
+///
+/// [`SignError`]. An EXE image is refused as input.
 pub fn sign_krn(
     image: &[u8],
     signer: &dyn Signer,
     options: &SignOptions,
 ) -> Result<Vec<u8>, SignError> {
+    sign(&KERNEL, image, signer, KRN_ID, options)
+}
+
+/// Signs a complete unsigned EXE image that the boot loader will read, in the role
+/// `origin-boot-program`, as [`sign_krn`] does a kernel. `id` is the statement's: an EXE's manifest
+/// has none (errata EX3), and nothing compares it yet (errata V3 says the same of the kernel's).
+///
+/// # Errors
+///
+/// [`SignError`]. A KRN image is refused as input.
+pub fn sign_program(
+    image: &[u8],
+    signer: &dyn Signer,
+    id: &str,
+    options: &SignOptions,
+) -> Result<Vec<u8>, SignError> {
+    if id.is_empty() || !id.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+        return Err(SignError::Id);
+    }
+    sign(&BOOT_PROGRAM, image, signer, id, options)
+}
+
+/// What the two functions above share.
+fn sign(
+    purpose: &Purpose,
+    image: &[u8],
+    signer: &dyn Signer,
+    id: &str,
+    options: &SignOptions,
+) -> Result<Vec<u8>, SignError> {
+    let parsed = parse_unsigned(image)?;
+    (purpose.verify_image)(image).map_err(SignError::Input)?;
+    let keys = signer.public_keys();
+    let signed = seal(purpose.claim, image, &parsed, signer, keys, id, options)?;
+    self_check(purpose, &signed, signer.public_keys()).map_err(SignError::SelfCheck)?;
+    Ok(signed)
+}
+
+/// The container of an image that has no signature yet.
+fn parse_unsigned(image: &[u8]) -> Result<Image<'_>, SignError> {
     let parse = ParseOptions {
         developer_mode: true,
         ..ParseOptions::default()
@@ -524,18 +622,30 @@ pub fn sign_krn(
     if parsed.signature_block().is_some() {
         return Err(SignError::AlreadySigned);
     }
-    krn::verify(image).map_err(SignError::Input)?;
+    Ok(parsed)
+}
 
-    let keys = signer.public_keys();
-    let id = key_id(&keys.as_public_key());
+/// `image`, whose container is `parsed`, with a signature by `signer` that makes `claim` of it. It
+/// checks neither the image nor the claim.
+fn seal(
+    claim: Claim,
+    image: &[u8],
+    parsed: &Image<'_>,
+    signer: &dyn Signer,
+    keys: &PublicKeys,
+    id: &str,
+    options: &SignOptions,
+) -> Result<Vec<u8>, SignError> {
+    let key = key_id(&keys.as_public_key());
     let statement = statement(
+        claim,
         &parsed.header().content_digest,
-        KRN_ID,
+        id,
         origin_version::VERSION,
         options.claimed_signing_time,
     );
     let statement_bytes = statement.encode();
-    let signatures = signer.sign(&statement_bytes, Role::Kernel.context())?;
+    let signatures = signer.sign(&statement_bytes, claim.role.context())?;
     if signatures.ed25519.len() != 64 {
         return Err(SignError::SignatureLength {
             algorithm: "Ed25519",
@@ -548,12 +658,68 @@ pub fn sign_krn(
             got: signatures.mldsa87.len(),
         });
     }
-    let entry_bytes = entry(&id, statement, &signatures).encode();
+    let entry_bytes = entry(claim, &key, statement, &signatures).encode();
     ocbor::validate(&entry_bytes)
         .map_err(|e| SignError::Io(format!("the signature entry is not OCBOR-1: {e:?}")))?;
-    let signed = attach(image, &block(&entry_bytes)?)?;
-    self_check(&signed, keys).map_err(SignError::SelfCheck)?;
-    Ok(signed)
+    attach(image, &block(&entry_bytes)?)
+}
+
+/// The public halves of the two TEST-ONLY keys, as the loader's test trust store holds them: the
+/// kernel's and the program's.
+#[cfg(any(test, feature = "refused-images"))]
+const TEST_ONLY_KEYS: [(&[u8; 32], &[u8]); 2] = [
+    (
+        include_bytes!("../../../boot/uefi/trust/TEST-ONLY-origin-kernel.ed25519"),
+        include_bytes!("../../../boot/uefi/trust/TEST-ONLY-origin-kernel.mldsa87"),
+    ),
+    (
+        include_bytes!("../../../boot/uefi/trust/TEST-ONLY-origin-boot-program.ed25519"),
+        include_bytes!("../../../boot/uefi/trust/TEST-ONLY-origin-boot-program.mldsa87"),
+    ),
+];
+
+/// Signs an image **that a loader must refuse**: whatever its profile and its contents are, and in
+/// whichever `role`, with nothing checked. It is how a boot test gets an EXE in the kernel's role,
+/// or a kernel in the program's, with good signatures by a key the loader trusts in that role
+/// (ADR-0002 Amendment 8, F2).
+///
+/// It signs with the two TEST-ONLY keys of `boot/uefi/trust` and with no other, and the entry it
+/// writes names the key it checked, so it can make no image that a loader without them accepts. A
+/// good image comes out good: the loader's own tests make theirs with it too. It is behind the
+/// feature `refused-images`, which is off by default and which no command of `onbf-pack` needs.
+///
+/// # Errors
+///
+/// [`SignError::NotTestKey`] for any other key; otherwise as [`sign_krn`], where the container does
+/// not parse or is signed already.
+#[cfg(any(test, feature = "refused-images"))]
+pub fn sign_to_be_refused(
+    image: &[u8],
+    signer: &dyn Signer,
+    role: Role,
+    options: &SignOptions,
+) -> Result<Vec<u8>, SignError> {
+    let keys = signer.public_keys();
+    let known = |(ed25519, mldsa87): &(&[u8; 32], &[u8])| {
+        keys.ed25519 == **ed25519 && keys.mldsa87 == *mldsa87
+    };
+    if !TEST_ONLY_KEYS.iter().any(known) {
+        return Err(SignError::NotTestKey);
+    }
+    let parsed = parse_unsigned(image)?;
+    let claim = Claim {
+        role,
+        profile: parsed.header().profile,
+    };
+    seal(
+        claim,
+        image,
+        &parsed,
+        signer,
+        keys,
+        "origin.test.refused",
+        options,
+    )
 }
 
 /// Test access to the byte-level builders.
@@ -561,16 +727,27 @@ pub fn sign_krn(
 pub(crate) mod testing {
     use super::*;
 
+    /// The claim that is made in `role`.
+    fn claim(role: Role) -> Claim {
+        match role {
+            Role::Kernel => KERNEL.claim,
+            Role::BootProgram => BOOT_PROGRAM.claim,
+            other => panic!("nothing signs in {other:?}"),
+        }
+    }
+
     pub(crate) fn statement_bytes(
+        role: Role,
         digest: &[u8; 64],
         id: &str,
         version: &str,
         time: u64,
     ) -> Vec<u8> {
-        statement(digest, id, version, time).encode()
+        statement(claim(role), digest, id, version, time).encode()
     }
 
     pub(crate) fn block_bytes(
+        role: Role,
         key_id: &[u8; 32],
         digest: &[u8; 64],
         id: &str,
@@ -578,8 +755,8 @@ pub(crate) mod testing {
         time: u64,
         signatures: &Signatures,
     ) -> Vec<u8> {
-        let entry = entry(key_id, statement(digest, id, version, time), signatures).encode();
-        block(&entry).unwrap()
+        let statement = statement(claim(role), digest, id, version, time);
+        block(&entry(claim(role), key_id, statement, signatures).encode()).unwrap()
     }
 
     pub(crate) fn attach_block(image: &[u8], signature_block: &[u8]) -> Vec<u8> {

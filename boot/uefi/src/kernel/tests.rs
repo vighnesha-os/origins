@@ -4,10 +4,11 @@
 
 use onbf_format::signature::{Role, SignatureBlock};
 use onbf_format::{Flags, Image, ParseOptions, Profile};
-use onbf_verify::{KrnBlockError, PublicKey, TrustedKey, VerifyError};
+use onbf_verify::{BlockError, PublicKey, TrustedKey, VerifyError};
 use origin_crypto::Sha256;
 
-use super::{KernelError, check_sections, check_signature, verify};
+use super::{KernelError, check_signature, verify};
+use crate::image::{SectionFault, check_sections};
 use crate::trust;
 
 struct Fixture {
@@ -40,11 +41,12 @@ fn fixture() -> Fixture {
     }
 }
 
-/// A one-section KRN image: `content_digest` carries `digest` (the fixture's, which the
+/// The smallest KRN image (§6.1, errata A11): one segment of zero-filled memory, which takes no
+/// bytes of the file, and a manifest. `content_digest` carries `digest` (the fixture's, which the
 /// signature covers) and the signature block, if any, follows the manifest.
 fn image_bytes(digest: &[u8; 64], block: Option<&[u8]>) -> Vec<u8> {
     let manifest = [0xA5u8; 8];
-    let table_end = 128 + 128;
+    let table_end = 128 + 2 * 128;
     let manifest_at = 4096usize; // the canonical offset (errata C1)
     let block_at = (manifest_at + manifest.len()).next_multiple_of(8); // errata C3
     let mut out = vec![0u8; manifest_at + manifest.len()];
@@ -52,19 +54,28 @@ fn image_bytes(digest: &[u8; 64], block: Option<&[u8]>) -> Vec<u8> {
     out[8..10].copy_from_slice(&1u16.to_le_bytes());
     out[12..14].copy_from_slice(&(Profile::Krn as u16).to_le_bytes());
     out[14..16].copy_from_slice(&128u16.to_le_bytes());
-    out[20..24].copy_from_slice(&1u32.to_le_bytes());
+    out[20..24].copy_from_slice(&2u32.to_le_bytes());
     out[24..32].copy_from_slice(&128u64.to_le_bytes());
     out[48..112].copy_from_slice(digest);
     out[112..114].copy_from_slice(&1u16.to_le_bytes());
-    // One MANIFEST section entry (errata C7, C12, G5).
-    out[128..132].copy_from_slice(&1u32.to_le_bytes());
-    out[132..136].copy_from_slice(&Flags::REQUIRED.to_le_bytes());
+    // The SEGMENT: one page that no byte of the file fills.
+    let data = Flags::REQUIRED | Flags::MAPPABLE | Flags::READ | Flags::WRITE;
+    out[128..132].copy_from_slice(&0x0010u32.to_le_bytes());
+    out[132..136].copy_from_slice(&data.to_le_bytes());
     out[136..144].copy_from_slice(&(manifest_at as u64).to_le_bytes());
-    out[144..152].copy_from_slice(&(manifest.len() as u64).to_le_bytes());
-    out[152..160].copy_from_slice(&(manifest.len() as u64).to_le_bytes());
-    out[168..176].copy_from_slice(&(manifest.len() as u64).to_le_bytes());
+    out[168..176].copy_from_slice(&4096u64.to_le_bytes());
+    out[177] = 1; // integrity: Merkle
     out[180..184].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
-    out[192..224].copy_from_slice(&Sha256::digest(&manifest));
+    out[192..224].copy_from_slice(&onbf_merkle::build(&[], &mut []).unwrap());
+    // The MANIFEST (errata C7, C12, G5).
+    out[256..260].copy_from_slice(&1u32.to_le_bytes());
+    out[260..264].copy_from_slice(&Flags::REQUIRED.to_le_bytes());
+    out[264..272].copy_from_slice(&(manifest_at as u64).to_le_bytes());
+    out[272..280].copy_from_slice(&(manifest.len() as u64).to_le_bytes());
+    out[280..288].copy_from_slice(&(manifest.len() as u64).to_le_bytes());
+    out[296..304].copy_from_slice(&(manifest.len() as u64).to_le_bytes());
+    out[308..312].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    out[320..352].copy_from_slice(&Sha256::digest(&manifest));
     assert!(table_end <= manifest_at);
     out[manifest_at..manifest_at + manifest.len()].copy_from_slice(&manifest);
     if let Some(block) = block {
@@ -159,10 +170,10 @@ fn each_refusal_says_what_it_is() {
     // A wrong key: nothing in the store has the entry's key ID.
     assert_eq!(
         refuse(&f.block, &[]),
-        KernelError::Signature(KrnBlockError::UntrustedKey)
+        KernelError::Signature(BlockError::UntrustedKey)
     );
     assert_eq!(
-        KernelError::Signature(KrnBlockError::UntrustedKey).to_string(),
+        KernelError::Signature(BlockError::UntrustedKey).to_string(),
         "signed by a key this loader does not trust"
     );
 
@@ -172,7 +183,7 @@ fn each_refusal_says_what_it_is() {
     let err = refuse(&block, &store);
     assert_eq!(
         err,
-        KernelError::Signature(KrnBlockError::Entry(VerifyError::Digest))
+        KernelError::Signature(BlockError::Entry(VerifyError::Digest))
     );
     assert!(
         err.to_string()
@@ -186,7 +197,7 @@ fn each_refusal_says_what_it_is() {
     assert!(
         matches!(
             err,
-            KernelError::Signature(KrnBlockError::Entry(VerifyError::Ed25519(_)))
+            KernelError::Signature(BlockError::Entry(VerifyError::Ed25519(_)))
         ),
         "{err:?}"
     );
@@ -228,7 +239,7 @@ fn an_empty_trust_store_refuses_everything() {
     let bytes = image_bytes(&f.digest, Some(&f.block));
     assert_eq!(
         signature_verdict(&bytes, &[]),
-        Err(KernelError::Signature(KrnBlockError::UntrustedKey))
+        Err(KernelError::Signature(BlockError::UntrustedKey))
     );
     // This test build has no feature, so its store is that empty one.
     assert!(trust::STORE.is_empty());
@@ -318,6 +329,7 @@ fn sections_verdict(bytes: &[u8]) -> Result<(), KernelError> {
         ..ParseOptions::default()
     };
     check_sections(&Image::parse(bytes, options).expect("the image parses"))
+        .map_err(KernelError::Section)
 }
 
 /// ONBF §4.5: every byte of every section is covered, so a changed MERKLE byte is refused even
@@ -327,7 +339,7 @@ fn a_changed_merkle_byte_is_refused() {
     let (bytes, segment, merkle) = container_with_merkle();
     assert_eq!(sections_verdict(&bytes), Ok(()));
     assert_eq!(
-        KernelError::MerkleBlocks(2).to_string(),
+        KernelError::Section(SectionFault::MerkleBlocks(2)).to_string(),
         "section 2 (MERKLE) is not the hash blocks of the section it serves"
     );
     for at in merkle {
@@ -335,12 +347,15 @@ fn a_changed_merkle_byte_is_refused() {
         t[at] ^= 0x10;
         assert_eq!(
             sections_verdict(&t),
-            Err(KernelError::MerkleBlocks(2)),
+            Err(KernelError::Section(SectionFault::MerkleBlocks(2))),
             "byte {at}"
         );
     }
     // A changed segment byte is still that section's own failure.
     let mut t = bytes.clone();
     t[segment.start + 7] ^= 1;
-    assert_eq!(sections_verdict(&t), Err(KernelError::SectionDigest(1)));
+    assert_eq!(
+        sections_verdict(&t),
+        Err(KernelError::Section(SectionFault::Digest(1)))
+    );
 }

@@ -33,7 +33,8 @@ global_asm!(
     // a u32, -4 faults, -5 copies a u64 (a handle). For the display proof: -10 reports what the a1
     // u32s from a0 hold between them (their OR), -11 writes the u32 a2 to each of the a1 u32s from
     // a0, -12 does that again and again, counting each time in the u64 at a3, and never ends, and
-    // -13 jumps to a0. (-6 to -8 are the carried Rust interpreter's own.)
+    // -13 jumps to a0. For the proof of sealed images: -14 calls a0, where there must be a `ret`.
+    // (-6 to -8 are the carried Rust interpreter's own.)
     .globl ipc_script_start
     .globl ipc_script_end
     .globl ipc_launched_start
@@ -104,6 +105,8 @@ ipc_script_start:
     je .Lscript_draw
     cmp rax, -13
     je .Lscript_jump
+    cmp rax, -14
+    je .Lscript_callee
     // -1: the end of the script.
     xor edi, edi
 .Lscript_exit:
@@ -156,6 +159,9 @@ ipc_script_start:
     jmp .Lscript_draw
 .Lscript_jump:
     jmp qword ptr [rbx + 16]
+.Lscript_callee:
+    call qword ptr [rbx + 16]
+    jmp .Lscript_step
 .Lscript_fault:
     ud2
 ipc_script_end:
@@ -287,6 +293,44 @@ ipc_pong_start:
     mov edi, 1
     jmp .Lpong_exit
 ipc_pong_end:
+
+    // Touch: RDI points at four u64s: an address, two counts and a word. Until the word is not 0 it
+    // asks for a memory object with the request at the address, which the kernel reads there and
+    // refuses. The first count is of the calls that could read it, the second of those that could
+    // not. Any other answer is reported, and ends it.
+    .globl ipc_touch_start
+    .globl ipc_touch_end
+ipc_touch_start:
+    mov rbx, rdi
+.Ltouch_next:
+    cmp qword ptr [rbx + 24], 0
+    jne .Ltouch_stop
+    mov rdi, qword ptr [rbx]
+    lea rsi, [rbx + 32]
+    mov eax, {MEMORY_OBJECT_CREATE}
+    syscall
+    cmp rax, {INVALID_ARGS}
+    je .Ltouch_read
+    cmp rax, {FAULT}
+    je .Ltouch_unread
+    mov rdi, rax
+    mov eax, {DEBUG_REPORT}
+    syscall
+    mov edi, 1
+    jmp .Ltouch_exit
+.Ltouch_read:
+    inc qword ptr [rbx + 8]
+    jmp .Ltouch_next
+.Ltouch_unread:
+    inc qword ptr [rbx + 16]
+    jmp .Ltouch_next
+.Ltouch_stop:
+    xor edi, edi
+.Ltouch_exit:
+    mov eax, {THREAD_EXIT}
+    syscall
+    jmp .Ltouch_exit
+ipc_touch_end:
 
     // The register convention (P4): every register but RAX, RCX and R11 survives a call.
     .globl ipc_regs_start
@@ -473,6 +517,9 @@ ipc_step_end:
     CHANNEL_WRITE = const sys::CHANNEL_WRITE,
     CHANNEL_READ = const sys::CHANNEL_READ,
     WAIT_ONE = const sys::WAIT_ONE,
+    MEMORY_OBJECT_CREATE = const sys::MEMORY_OBJECT_CREATE,
+    INVALID_ARGS = const Error::InvalidArgs.raw(),
+    FAULT = const Error::Fault.raw(),
     READABLE = const signals::READABLE,
     UNKNOWN_CALL = const 999u64,
     NOT_SUPPORTED = const Error::NotSupported.raw(),
@@ -490,6 +537,8 @@ unsafe extern "C" {
     static ipc_ping_end: u8;
     static ipc_pong_start: u8;
     static ipc_pong_end: u8;
+    static ipc_touch_start: u8;
+    static ipc_touch_end: u8;
     static ipc_regs_start: u8;
     static ipc_regs_end: u8;
     static ipc_gs_start: u8;
@@ -530,6 +579,11 @@ pub fn ping() -> &'static [u8] {
 /// Waits for each round number, checks it, and answers one more.
 pub fn pong() -> &'static [u8] {
     between(&raw const ipc_pong_start, &raw const ipc_pong_end)
+}
+
+/// Has the kernel read the same address again and again, and counts the times it could and could not.
+pub fn touch() -> &'static [u8] {
+    between(&raw const ipc_touch_start, &raw const ipc_touch_end)
 }
 
 /// Checks that every register but RAX, RCX and R11 survives a system call.

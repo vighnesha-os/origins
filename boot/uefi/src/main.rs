@@ -32,14 +32,17 @@ use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 use origin_boot_info::{
-    BOOT_SECRET_LEN, BOOT_SEED_LEN, BootInfo, EarlyUart, FLAG_KASLR, Framebuffer, KernelSegment,
-    MAX_KERNEL_SEGMENTS, MemoryRegion,
+    BOOT_SECRET_LEN, BOOT_SEED_LEN, BootInfo, CitRoot, EarlyUart, FLAG_KASLR, Framebuffer,
+    KernelSegment, MAX_CIT_ROOTS, MAX_KERNEL_SEGMENTS, MemoryRegion,
 };
 #[cfg(origin_bench)]
 use origin_boot_uefi::bench;
 use origin_boot_uefi::console::ConOut;
 #[cfg(origin_bench)]
 use origin_boot_uefi::fch;
+use origin_boot_uefi::file::{self, FileError, Source, WholeFile};
+#[cfg(not(origin_bench))]
+use origin_boot_uefi::program::{self, ProgramError};
 use origin_boot_uefi::protocols::{
     ACPI_20_TABLE, ALLOCATE_ANY_PAGES, BOOT_SERVICES_SIGNATURE, BootServices, CONSOLE_OUT_DEVICE,
     ConfigurationTable, FILE_INFO, FILE_INFO_FILE_SIZE_OFFSET, FILE_MODE_READ, FileProtocol,
@@ -169,17 +172,23 @@ fn boot(
     let _ = writeln!(out, "{}", bench::KERNEL_LINE);
 
     // B1: read the kernel image.
-    let file = read_kernel(image, &bs).map_err(|s| {
-        if s == Status::NOT_FOUND {
-            fail(
+    let file = read_volume(image, &bs, KERNEL_PATH, MAX_KERNEL_FILE)
+        .map_err(|e| match e {
+            FileError::Firmware(Status::NOT_FOUND) => fail(
                 out,
-                s,
+                Status::NOT_FOUND,
                 format_args!("no Framekernel image at {KERNEL_PATH}"),
-            )
-        } else {
-            fail(out, s, format_args!("cannot read {KERNEL_PATH}: {s:?}"))
-        }
-    })?;
+            ),
+            FileError::Firmware(s) => {
+                fail(out, s, format_args!("cannot read {KERNEL_PATH}: {s:?}"))
+            }
+            FileError::Size(_) | FileError::Short => fail(
+                out,
+                Status::LOAD_ERROR,
+                format_args!("cannot read {KERNEL_PATH}: {e:?}"),
+            ),
+        })?
+        .bytes();
     let _ = writeln!(
         out,
         "origin-boot: read {KERNEL_PATH} ({} bytes)",
@@ -320,6 +329,14 @@ fn boot(
 
     #[cfg(origin_stack_measure)]
     measure::phase_end(measure::Phase::Verify, out);
+    // Amendment 8: the first program's image, which nothing here depends on (F3). A bench build
+    // does not read it, so what it reproduces stays as it was.
+    #[cfg(not(origin_bench))]
+    let program = load_program(image, &bs, out);
+    #[cfg(origin_bench)]
+    let program: Option<CitRoot> = None;
+    #[cfg(origin_stack_measure)]
+    measure::phase_end(measure::Phase::Program, out);
     // B3: place it.
     let span =
         place::span(&v.image).map_err(|e| fail(out, Status::LOAD_ERROR, format_args!("{e:?}")))?;
@@ -429,10 +446,12 @@ fn boot(
         .map_err(|s| fail(out, s, format_args!("cannot size the memory map: {s:?}")))?;
     let capacity = probe_size / descriptor_size.max(1) + MAP_SLACK;
     let segments_bytes = MAX_KERNEL_SEGMENTS as usize * size_of::<KernelSegment>();
+    let cit_bytes = MAX_CIT_ROOTS * size_of::<CitRoot>();
     // After the region array, the secret area the kernel is handed (boot info 0.6): the seed
     // for its generator, then the value its stacks' region is placed from.
     let info_bytes = size_of::<BootInfo>()
         + segments_bytes
+        + cit_bytes
         + capacity * size_of::<MemoryRegion>()
         + BOOT_SECRET_LEN as usize;
     let info_pages = info_bytes.div_ceil(PAGE);
@@ -464,7 +483,8 @@ fn boot(
     #[cfg(origin_stack_measure)]
     measure::phase_end(measure::Phase::Allocate, out);
     // B5: final memory map, translation, ExitBootServices (one retry, UEFI 2.11 §7.4).
-    // Layout: BootInfo, then MAX_KERNEL_SEGMENTS segment slots, then the region array.
+    // Layout: BootInfo, then MAX_KERNEL_SEGMENTS segment slots, then MAX_CIT_ROOTS slots for the
+    // Code Integrity Table's entries, then the region array.
     let segments_addr = info_addr + size_of::<BootInfo>() as u64;
     // SAFETY: `allocate` zeroed `info_pages` pages at `info_addr`; the segment slots start
     // after the `BootInfo`, are 8-byte aligned, and fit in those pages (`info_bytes`).
@@ -477,9 +497,26 @@ fn boot(
     for (slot, segment) in segment_slots.iter_mut().zip(segments) {
         *slot = *segment;
     }
-    let regions_addr = segments_addr + segments_bytes as u64;
+    let cit_addr = segments_addr + segments_bytes as u64;
+    // SAFETY: as for the segment slots, which these follow: 8-byte aligned, and `info_bytes` counts
+    // `cit_bytes` for them.
+    let cit_slots = unsafe {
+        core::slice::from_raw_parts_mut(
+            ptr::with_exposed_provenance_mut::<CitRoot>(cit_addr as usize),
+            MAX_CIT_ROOTS,
+        )
+    };
+    for (slot, root) in cit_slots.iter_mut().zip(&program) {
+        *slot = *root;
+    }
+    // One program at most today, and no address without an entry.
+    let (cit_roots, cit_root_count) = match program {
+        Some(_) => (cit_addr, 1),
+        None => (0, 0),
+    };
+    let regions_addr = cit_addr + cit_bytes as u64;
     // SAFETY: `allocate` zeroed `info_pages` pages at `info_addr`; the region array starts
-    // after the `BootInfo`, is 8-byte aligned, and `capacity` entries fit in those pages.
+    // after the two lists above, is 8-byte aligned, and `capacity` entries fit in those pages.
     let regions = unsafe {
         core::slice::from_raw_parts_mut(
             ptr::with_exposed_provenance_mut::<MemoryRegion>(regions_addr as usize),
@@ -806,6 +843,8 @@ fn boot(
                 framebuffer,
                 boot_seed,
                 early_uart,
+                cit_roots,
+                cit_root_count,
             };
             // SAFETY: `info_addr` is the start of this loader's zeroed, 4 KiB-aligned boot-info
             // allocation, large enough for a `BootInfo`.
@@ -1063,8 +1102,91 @@ fn protocol<T>(bs: &BootServices, handle: Handle, guid: &Guid) -> Result<*mut T,
     Ok(iface.cast())
 }
 
-/// Reads `KERNEL_PATH` from the volume this loader was loaded from into fresh pages.
-fn read_kernel(image: Handle, bs: &BootServices) -> Result<&'static [u8], Status> {
+/// Reads the first program's image, verifies it, and hashes its pages (ADR-0002 Amendment 8), and
+/// says how that went. `None` if there is no program: the boot goes on without one (F3).
+#[cfg(not(origin_bench))]
+#[inline(never)]
+fn load_program(image: Handle, bs: &BootServices, out: &mut ConOut) -> Option<CitRoot> {
+    let short = |bytes: &[u8; 32]| {
+        let [a, b, c, d, e, f, g, h, ..] = *bytes;
+        u64::from_be_bytes([a, b, c, d, e, f, g, h])
+    };
+    match describe_program(image, bs) {
+        Ok((root, signer, [read, verify, hash])) => {
+            let _ = writeln!(
+                out,
+                "origin-boot: program verified: {}, {} bytes, signed by the origin-boot-program key {:016x}...{}, root {:016x}...",
+                program::PATH,
+                root.image_len,
+                short(&signer),
+                if trust::HOLDS_TEST_KEY {
+                    " (a development key)"
+                } else {
+                    ""
+                },
+                short(&root.root)
+            );
+            // Counted and not timed, as the SPCR's walk is: the counter's rate is not known here.
+            let _ = writeln!(
+                out,
+                "origin-boot: program: {read} time-stamp counter ticks to read it, {verify} to verify it, {hash} to hash its pages (cost ledger row CL68)"
+            );
+            Some(root)
+        }
+        Err(e) => {
+            let _ = writeln!(out, "origin-boot: no program: {}: {e}", program::PATH);
+            None
+        }
+    }
+}
+
+/// What the kernel is told of the program's image, its signer's key ID, and the time-stamp counter
+/// ticks that reading it, verifying it and hashing its pages took.
+#[cfg(not(origin_bench))]
+fn describe_program(
+    image: Handle,
+    bs: &BootServices,
+) -> Result<(CitRoot, [u8; 32], [u64; 3]), ProgramError> {
+    let start = random::rdtsc();
+    let file = read_volume(image, bs, program::PATH, program::MAX_FILE)?;
+    let read = random::rdtsc();
+    let verified = program::verify(file.bytes(), trust::STORE)?;
+    let verify = random::rdtsc();
+    let count = verified.pages();
+    let bytes = count * size_of::<[u8; 32]>();
+    let at = allocate(bs, memory_type::LOADER_DATA, bytes.div_ceil(PAGE))
+        .map_err(ProgramError::Memory)?;
+    // SAFETY: `allocate` returned zeroed, identity-mapped pages at `at` that only this loader uses
+    // and that stay allocated for the rest of the boot; `count` hashes are the `bytes` bytes they
+    // were asked for, and a `[u8; 32]` has no alignment.
+    let hashes = unsafe {
+        core::slice::from_raw_parts_mut(
+            ptr::with_exposed_provenance_mut::<[u8; 32]>(at as usize),
+            count,
+        )
+    };
+    // UEFI maps memory one to one, so the file's address is its physical address.
+    let image_at = file.pages().as_ptr().expose_provenance() as u64;
+    let root = verified
+        .entry(image_at, at, hashes)
+        .map_err(|_| ProgramError::Memory(Status::OUT_OF_RESOURCES))?;
+    let hash = random::rdtsc();
+    let ticks = [
+        read.wrapping_sub(start),
+        verify.wrapping_sub(read),
+        hash.wrapping_sub(verify),
+    ];
+    Ok((root, verified.signer, ticks))
+}
+
+/// Reads the file at `path`, of at most `limit` bytes, from the volume this loader was loaded from
+/// into fresh pages.
+fn read_volume(
+    image: Handle,
+    bs: &BootServices,
+    path: &str,
+    limit: u64,
+) -> Result<WholeFile, FileError> {
     let loaded = protocol::<LoadedImageProtocol>(bs, image, &LOADED_IMAGE_PROTOCOL)?;
     // SAFETY: `HandleProtocol` returned a live `EFI_LOADED_IMAGE_PROTOCOL` for this image.
     let device = unsafe { (*loaded).device_handle };
@@ -1075,9 +1197,9 @@ fn read_kernel(image: Handle, bs: &BootServices) -> Result<&'static [u8], Status
     // SAFETY: valid `OpenVolume` of a live protocol instance; `root` is a live local.
     let status = unsafe { open_volume(fs, &mut root) };
     if status.is_error() || root.is_null() {
-        return Err(Status::NOT_FOUND);
+        return Err(Status::NOT_FOUND.into());
     }
-    let result = read_file(bs, root);
+    let result = read_file(bs, root, path, limit);
     // SAFETY: `root` is the open volume handle from `OpenVolume`.
     if let Some(close) = unsafe { (*root).close } {
         // SAFETY: closing the handle this function opened; it is not used afterwards.
@@ -1086,26 +1208,31 @@ fn read_kernel(image: Handle, bs: &BootServices) -> Result<&'static [u8], Status
     result
 }
 
-/// Opens `KERNEL_PATH` under `root`, reads all of it, and closes it.
-fn read_file(bs: &BootServices, root: *mut FileProtocol) -> Result<&'static [u8], Status> {
-    let mut path = [0u16; 64];
-    for (dst, b) in path.iter_mut().zip(KERNEL_PATH.bytes()) {
+/// Opens `path` under `root`, reads all of it, and closes it.
+fn read_file(
+    bs: &BootServices,
+    root: *mut FileProtocol,
+    path: &str,
+    limit: u64,
+) -> Result<WholeFile, FileError> {
+    let mut wide = [0u16; 64];
+    // The last unit stays zero: a path that is too long is cut, and then names no file.
+    for (dst, b) in wide.iter_mut().take(63).zip(path.bytes()) {
         *dst = u16::from(b);
     }
     // SAFETY: `root` is a live file handle from `OpenVolume`.
     let open = unsafe { (*root).open }.ok_or(Status::UNSUPPORTED)?;
     let mut file: *mut FileProtocol = ptr::null_mut();
-    // SAFETY: valid `Open` on a live handle; `path` is NUL-terminated (the array is longer
-    // than the ASCII path); `file` is a live local.
-    let status = unsafe { open(root, &mut file, path.as_ptr(), FILE_MODE_READ, 0) };
+    // SAFETY: valid `Open` on a live handle; `wide` is NUL-terminated; `file` is a live local.
+    let status = unsafe { open(root, &mut file, wide.as_ptr(), FILE_MODE_READ, 0) };
     if status.is_error() || file.is_null() {
         return Err(if status.is_error() {
-            status
+            status.into()
         } else {
-            Status::NOT_FOUND
+            Status::NOT_FOUND.into()
         });
     }
-    let result = read_open_file(bs, file);
+    let result = file::read_whole(&mut OpenFile { bs, file }, limit);
     // SAFETY: `file` is the handle `Open` just returned.
     if let Some(close) = unsafe { (*file).close } {
         // SAFETY: closing the handle this function opened; it is not used afterwards.
@@ -1114,48 +1241,59 @@ fn read_file(bs: &BootServices, root: *mut FileProtocol) -> Result<&'static [u8]
     result
 }
 
-fn read_open_file(bs: &BootServices, file: *mut FileProtocol) -> Result<&'static [u8], Status> {
-    // SAFETY: `file` is a live file handle from `Open`.
-    let get_info = unsafe { (*file).get_info }.ok_or(Status::UNSUPPORTED)?;
-    let mut info = [0u64; 64]; // EFI_FILE_INFO plus a file name, 8-byte aligned
-    let mut info_size = size_of::<[u64; 64]>();
-    // SAFETY: valid `GetInfo` on a live handle; `info` is a live, aligned buffer of
-    // `info_size` bytes.
-    let status = unsafe { get_info(file, &FILE_INFO, &mut info_size, info.as_mut_ptr().cast()) };
-    if status.is_error() {
-        return Err(status);
-    }
-    let file_size = info
-        .get(FILE_INFO_FILE_SIZE_OFFSET / 8)
-        .copied()
-        .ok_or(Status::LOAD_ERROR)?;
-    if file_size == 0 || file_size > MAX_KERNEL_FILE {
-        return Err(Status::LOAD_ERROR);
-    }
-    let len = usize::try_from(file_size).map_err(|_| Status::LOAD_ERROR)?;
-    let addr = allocate(bs, memory_type::LOADER_DATA, len.div_ceil(PAGE))?;
-    // SAFETY: `file` is a live handle.
-    let read = unsafe { (*file).read }.ok_or(Status::UNSUPPORTED)?;
-    let mut done = 0usize;
-    while done < len {
-        let mut chunk = len - done;
-        let dst = ptr::with_exposed_provenance_mut::<u8>(addr as usize + done);
-        // SAFETY: valid `Read` on a live handle into this loader's zeroed allocation, which
-        // has at least `len - done` bytes left at `dst`.
-        let status = unsafe { read(file, &mut chunk, dst.cast()) };
+/// A file handle that [`read_file`] opened and closes.
+struct OpenFile<'a> {
+    bs: &'a BootServices,
+    file: *mut FileProtocol,
+}
+
+impl Source for OpenFile<'_> {
+    fn size(&mut self) -> Result<u64, Status> {
+        // SAFETY: `file` is a live file handle from `Open`.
+        let get_info = unsafe { (*self.file).get_info }.ok_or(Status::UNSUPPORTED)?;
+        let mut info = [0u64; 64]; // EFI_FILE_INFO plus a file name, 8-byte aligned
+        let mut info_size = size_of::<[u64; 64]>();
+        // SAFETY: valid `GetInfo` on a live handle; `info` is a live, aligned buffer of
+        // `info_size` bytes.
+        let status = unsafe {
+            get_info(
+                self.file,
+                &FILE_INFO,
+                &mut info_size,
+                info.as_mut_ptr().cast(),
+            )
+        };
         if status.is_error() {
             return Err(status);
         }
-        if chunk == 0 {
-            return Err(Status::LOAD_ERROR); // end of file before FileSize bytes
-        }
-        done += chunk;
+        info.get(FILE_INFO_FILE_SIZE_OFFSET / 8)
+            .copied()
+            .ok_or(Status::LOAD_ERROR)
     }
-    // SAFETY: the `len` bytes at `addr` were zeroed by `allocate` and then filled by `Read`;
-    // the pages stay allocated for the rest of the boot.
-    Ok(unsafe {
-        core::slice::from_raw_parts(ptr::with_exposed_provenance::<u8>(addr as usize), len)
-    })
+
+    fn allocate(&mut self, pages: usize) -> Result<&'static mut [u8], Status> {
+        let at = allocate(self.bs, memory_type::LOADER_DATA, pages)?;
+        // SAFETY: `allocate` returned `pages` zeroed, identity-mapped pages at `at` that only this
+        // loader uses, and they stay allocated for the rest of the boot.
+        Ok(unsafe {
+            core::slice::from_raw_parts_mut(
+                ptr::with_exposed_provenance_mut::<u8>(at as usize),
+                pages * PAGE,
+            )
+        })
+    }
+
+    fn read(&mut self, into: &mut [u8]) -> Result<usize, Status> {
+        // SAFETY: `file` is a live handle.
+        let read = unsafe { (*self.file).read }.ok_or(Status::UNSUPPORTED)?;
+        let mut chunk = into.len();
+        // SAFETY: valid `Read` on a live handle into `into`, which is `chunk` bytes long.
+        let status = unsafe { read(self.file, &mut chunk, into.as_mut_ptr().cast()) };
+        if status.is_error() {
+            return Err(status);
+        }
+        Ok(chunk)
+    }
 }
 
 /// Sizes the memory map: returns (bytes needed, descriptor size).

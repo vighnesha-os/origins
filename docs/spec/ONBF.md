@@ -145,6 +145,8 @@ offset 128    Section table: section_count × 128 B
 | `0x00F1` | DEBUG_LINK | EXE, LIB, KRN | Build ID and symbol-file reference |
 | `0x00F2` | DWARF | SYM | One DWARF section of a detached symbol file; the SYM manifest's `dwarf_sections` names it (errata G1) |
 
+In an EXE, only MANIFEST, SEGMENT, RELOCS and MERKLE are accepted, until the bytes of the other kinds are defined (errata EX3).
+
 A reader MUST reject an unknown kind that has REQUIRED set. It MAY skip an unknown kind without REQUIRED; that kind is still covered by the content digest. ONBF v1 has no vendor-defined section kinds.
 
 ### 4.5 Content digest
@@ -184,10 +186,10 @@ Developers write a TOML source manifest (`origin.toml`). The host tool `onbf-pac
 
 ### 6.1 EXE `.ose` and LIB `.osl`
 
-**Image descriptor (manifest):**
+**Image descriptor (manifest).** The key registry (`ONBF-manifest-keys.md`) says which of these have keys today; the others wait for the first image that needs them (errata EX3).
 
 - `abi` = Origin userspace ABI `{major, minor}` (CLAUDE.md §42)
-- `kind` = exe | lib
+- no `kind`: the header's profile says EXE or LIB (errata EX3)
 - `entry` RVA (exe only)
 - `image_span` ≤ 2 GiB, which keeps the x86-64 small code model valid
 - `stack` reserve and initial commit
@@ -356,7 +358,7 @@ IMAGE_FS contains the driver `.ose` and its firmware files.
 ```text
 SignatureBlock = "ONBFSIG1" (8 B) ‖ le32 version = 1 ‖ le32 entry_count (1–8) ‖ Entry*
 Entry          = le32 entry_size ‖ OCBOR map {
-   1: role         publisher | notary | origin-driver-attest | origin-kernel | origin-release
+   1: role         publisher | notary | origin-driver-attest | origin-kernel | origin-release | origin-boot-program
    2: suite        signature suite ID (§7.2)
    3: key_id       SHA-256 of the signer's canonical public-key encoding
    4: chain        [OKC certificates], leaf first, ending below a trust-store root
@@ -381,7 +383,7 @@ Ed25519 uses RFC 8032 verification with strict canonical-encoding checks, so the
 | Suite | Use | Public key | Signature |
 |---|---|---|---|
 | OSS-1: Ed25519 + ML-DSA-65 | publishers, notary, driver attestation | 32 + 1,952 B | 64 + 3,309 B |
-| OSS-1R: Ed25519 + ML-DSA-87 | Origin root, kernel and release keys | 32 + 2,592 B | 64 + 4,627 B |
+| OSS-1R: Ed25519 + ML-DSA-87 | Origin root, kernel, boot-program and release keys | 32 + 2,592 B | 64 + 4,627 B |
 
 - **Hashes:** SHA-512 for content digests, SHA-256 for Merkle trees, SHAKE-128/256 inside ML-DSA (R7–R9).
 - **Verification only:** Origin OS contains verification code only. Verification handles only public data, so it has no secret-dependent timing to defend. It is implemented originally from FIPS 180-4, FIPS 202, FIPS 204 and RFC 8032, with known-answer tests and differential tests (CLAUDE.md §59).
@@ -414,6 +416,7 @@ Root rotation uses TUF-style chained root metadata: each new root is signed by a
 | Profile | Required |
 |---|---|
 | KRN | origin-kernel |
+| EXE verified by the boot loader | origin-boot-program (errata EX1, EX2 and EX4) |
 | SYS | origin-release, with threshold |
 | DRV (user-mode) | publisher (verified tier) **and** origin-driver-attest |
 | DRV built-in | not separate; covered by KRN |

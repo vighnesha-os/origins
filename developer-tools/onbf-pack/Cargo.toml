@@ -6,6 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# `sign::sign_to_be_refused`: an image that a loader must refuse, signed with a TEST-ONLY key
+# (ADR-0002 Amendment 8, F2). For the boot tests and the loader's own tests; no command needs it.
+refused-images = []
+
 # Std plus first-party crates only; no third-party dependencies (CLAUDE.md §5).
 [dependencies]
 onbf-format.workspace = true

@@ -119,28 +119,80 @@ impl<F: FnMut(u8, u64, &[u8; HASH_SIZE])> Builder<F> {
     }
 }
 
+/// The root of a tree of `shape` over `leaves`, its leaf hashes in order, calling `on_hash` for
+/// every hash.
+fn climb(
+    shape: &Shape,
+    leaves: impl Iterator<Item = [u8; HASH_SIZE]>,
+    on_hash: impl FnMut(u8, u64, &[u8; HASH_SIZE]),
+) -> [u8; HASH_SIZE] {
+    let top = if shape.leaves() == 0 {
+        [0; HASH_SIZE]
+    } else {
+        let mut builder = Builder::new(shape.levels(), on_hash);
+        for leaf in leaves {
+            builder.push(0, leaf);
+        }
+        builder.finish()
+    };
+    root_hash(shape.content_size(), shape.levels(), &top)
+}
+
 /// Hashes `content` into a tree and returns the root, calling `on_hash` for every hash.
 fn run(
     content: &[u8],
     on_hash: impl FnMut(u8, u64, &[u8; HASH_SIZE]),
 ) -> Result<[u8; HASH_SIZE], Error> {
-    let size = u64::try_from(content.len()).map_err(|_| Error::TooLarge)?;
-    let shape = Shape::new(size)?;
-    let top = if shape.leaves() == 0 {
-        [0; HASH_SIZE]
-    } else {
-        let mut builder = Builder::new(shape.levels(), on_hash);
-        for (i, block) in content.chunks(BLOCK_SIZE).enumerate() {
-            builder.push(0, leaf_hash(i as u64, block));
-        }
-        builder.finish()
-    };
-    Ok(root_hash(size, shape.levels(), &top))
+    let shape = Shape::new(u64::try_from(content.len()).map_err(|_| Error::TooLarge)?)?;
+    let leaves = content
+        .chunks(BLOCK_SIZE)
+        .enumerate()
+        .map(|(i, block)| leaf_hash(i as u64, block));
+    Ok(climb(&shape, leaves, on_hash))
 }
 
 /// The Merkle root of `content`, in one streaming pass with no allocation.
 pub fn root(content: &[u8]) -> Result<[u8; HASH_SIZE], Error> {
     run(content, |_, _, _| {})
+}
+
+/// The shape for `content_size` bytes, if `found` leaf hashes are as many as it has.
+fn shape_of(content_size: u64, found: usize) -> Result<Shape, Error> {
+    let shape = Shape::new(content_size)?;
+    let found = u64::try_from(found).unwrap_or(u64::MAX);
+    if found != shape.leaves() {
+        return Err(Error::LeafCount {
+            expected: shape.leaves(),
+            found,
+        });
+    }
+    Ok(shape)
+}
+
+/// Writes the hash of every 4 KiB block of `content` into `leaves`, which must be exactly
+/// [`Shape::leaves`] hashes, and returns the root.
+pub fn root_and_leaves(
+    content: &[u8],
+    leaves: &mut [[u8; HASH_SIZE]],
+) -> Result<[u8; HASH_SIZE], Error> {
+    let size = u64::try_from(content.len()).map_err(|_| Error::TooLarge)?;
+    shape_of(size, leaves.len())?;
+    run(content, |level, index, hash| {
+        let slot = usize::try_from(index).ok().filter(|_| level == 0);
+        if let Some(leaf) = slot.and_then(|i| leaves.get_mut(i)) {
+            *leaf = *hash;
+        }
+    })
+}
+
+/// The root of `content_size` bytes whose block hashes are `leaves`, as [`root_and_leaves`] wrote
+/// them: for a holder of the hashes who has not read the content.
+pub fn root_of_leaves(
+    content_size: u64,
+    leaves: &[[u8; HASH_SIZE]],
+) -> Result<[u8; HASH_SIZE], Error> {
+    let shape = shape_of(content_size, leaves.len())?;
+    Ok(climb(&shape, leaves.iter().copied(), |_, _, _| {}))
 }
 
 /// The slot hash `index` of `level` occupies in the MERKLE section: hash block `(level + 1,

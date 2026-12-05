@@ -825,6 +825,8 @@ mod tests {
             framebuffer: origin_boot_info::Framebuffer::NONE,
             boot_seed: seed,
             early_uart: origin_boot_info::EarlyUart::NONE,
+            cit_roots: 0,
+            cit_root_count: 0,
         };
         assert_eq!(
             origin_boot_info::boot_seed(&info(0x40_0100), 0x31_1000, &out[..n]),

@@ -490,6 +490,16 @@ fn told(addr: u64) -> Shown {
     Shown(Told::Address(addr))
 }
 
+/// What a ring-3 exception comes to, as the layers above decide it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum UserFault {
+    /// What the program touched is there now: it goes on at the instruction that faulted.
+    Resume,
+    /// The thread has ended.
+    ThreadExit,
+}
+
 /// The layers above's trap entry points. Each runs with interrupts disabled.
 #[derive(Clone, Copy)]
 pub struct Hooks {
@@ -507,9 +517,9 @@ pub struct Hooks {
     pub exit: fn(u64, &Switch) -> u64,
     /// A system call: the number, the six arguments, and its return address.
     pub syscall: fn(u64, [u64; 6], u64) -> SyscallOutcome,
-    /// A ring-3 exception ended the running thread: vector, error code, faulting address (0
-    /// but for a page fault) and whether it arrived on its own stack (#DB).
-    pub user_fault: fn(u64, u64, u64, bool),
+    /// A ring-3 exception: vector, error code, faulting address (0 but for a page fault) and
+    /// whether it arrived on its own stack (#DB). What becomes of the running thread.
+    pub user_fault: fn(u64, u64, u64, bool) -> UserFault,
     /// Print one exception report.
     pub report_exception: fn(&ExceptionReport<'_>),
 }
@@ -648,7 +658,9 @@ mod tests {
     fn syscall_hook(_: u64, _: [u64; 6], _: u64) -> SyscallOutcome {
         SyscallOutcome::ThreadExit
     }
-    fn fault_hook(_: u64, _: u64, _: u64, _: bool) {}
+    fn fault_hook(_: u64, _: u64, _: u64, _: bool) -> UserFault {
+        UserFault::ThreadExit
+    }
     fn report_hook(_: &ExceptionReport<'_>) {}
 
     /// The upcalls' `Debug` names none of them: a function's own `Debug` is its address.

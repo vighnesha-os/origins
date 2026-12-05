@@ -1,11 +1,15 @@
 //! The keys this loader trusts (ONBF §8.1, ADR-0002 B2 step 3, B7).
 //!
-//! The trust store is compiled in. Today it holds at most one key: the **test** kernel key
-//! of `boot/uefi/trust/`, and only in a build with the `test-trust-store` feature. That
+//! The trust store is compiled in. Today it holds at most two keys, one for each role this loader
+//! verifies: the **test** kernel key and the **test** program key (Amendment 8, F2) of
+//! `boot/uefi/trust/`, and only in a build with the `test-trust-store` feature. Each
 //! key's private half is derived from public text (see that directory's README), so it
 //! proves the code path and nothing else, and every boot of such a build says so. A build
-//! without the feature trusts nothing and refuses every kernel, which is the safe failure
-//! until Origin's own root and kernel keys exist (ADR-0002 B7, B8; errata V4).
+//! without the feature trusts nothing: it refuses every kernel, which is the safe failure
+//! until ORIGINS' own root and kernel keys exist (ADR-0002 B7, B8; errata V4), and every program.
+//!
+//! **A key is trusted in its entry's role and in no other.** The kernel key signs no program here,
+//! and the program key no kernel.
 //!
 //! Certificate chains (ONBF §7.3–§7.4) are not implemented: these are the signers themselves,
 //! not roots (errata V1).
@@ -23,6 +27,15 @@ const TEST_ED25519: &[u8; 32] = include_bytes!("../trust/TEST-ONLY-origin-kernel
 #[cfg(feature = "test-trust-store")]
 const TEST_MLDSA87: &[u8; 2592] = include_bytes!("../trust/TEST-ONLY-origin-kernel.mldsa87");
 
+/// The Ed25519 half of the test program key.
+#[cfg(feature = "test-trust-store")]
+const TEST_PROGRAM_ED25519: &[u8; 32] =
+    include_bytes!("../trust/TEST-ONLY-origin-boot-program.ed25519");
+/// The ML-DSA-87 half of the test program key.
+#[cfg(feature = "test-trust-store")]
+const TEST_PROGRAM_MLDSA87: &[u8; 2592] =
+    include_bytes!("../trust/TEST-ONLY-origin-boot-program.mldsa87");
+
 /// Every key this build trusts.
 pub static STORE: &[TrustedKey<'static>] = &[
     #[cfg(feature = "test-trust-store")]
@@ -31,6 +44,14 @@ pub static STORE: &[TrustedKey<'static>] = &[
         key: PublicKey {
             ed25519: TEST_ED25519,
             mldsa: TEST_MLDSA87,
+        },
+    },
+    #[cfg(feature = "test-trust-store")]
+    TrustedKey {
+        role: Role::BootProgram,
+        key: PublicKey {
+            ed25519: TEST_PROGRAM_ED25519,
+            mldsa: TEST_PROGRAM_MLDSA87,
         },
     },
 ];

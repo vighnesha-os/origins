@@ -68,8 +68,10 @@ use crate::quota::{
 };
 pub(crate) use crate::quota::{Limits, MemoryLimits, ObjectLimits};
 use crate::runqueue::{AboveCeiling, Class, QueueError};
+use crate::sealed::Damaged;
 use origin_abi::{Error, Handle, signals};
 use origin_frame::objref::ObjectRef;
+use origin_frame::once::SetOnce;
 use origin_frame::sync::SpinLock;
 use origin_frame::sync::ports::Source;
 use origin_frame::userspace::{ChangeError, UserFrame, UserSpace};
@@ -233,6 +235,10 @@ pub(crate) enum Ending {
         /// Where the `syscall` instruction was.
         address: u64,
     },
+    /// An integrity fault (ADR-0005 K6): the thread touched a page of a sealed image that is not
+    /// what its hash says, or a system call of its was to read one. It becomes the event on the
+    /// process's exception channel, as a refused call's does.
+    Damaged(Damaged),
 }
 
 pub(crate) use crate::pin::CallOrigin;
@@ -322,6 +328,9 @@ pub(crate) struct UserContext {
     pub(crate) space: ObjectRef<UserSpace>,
     /// The thread, as handles name it.
     pub(crate) thread: ObjectRef<ThreadObject>,
+    /// The page of a sealed image that a system call of this thread's was to read and that is not what
+    /// its hash says. The call fails, and the thread ends on its way out to ring 3.
+    pub(crate) damaged: SetOnce<Damaged>,
 }
 
 /// Where a process's threads are, under one lock so that "the last one has ended" and "no more
@@ -950,6 +959,7 @@ impl Process {
             process: process.clone(),
             space,
             thread,
+            damaged: SetOnce::new(),
         })
         .ok()
     }

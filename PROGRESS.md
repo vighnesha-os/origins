@@ -9,9 +9,9 @@ A requirement is one statement of [`CLAUDE.md`](CLAUDE.md), or one decision of a
 | State | Requirements | Share |
 |---|--:|--:|
 | Done | 58 | 3.4% |
-| Built | 383 | 22.3% |
-| In progress | 279 | 16.3% |
-| Not started | 996 | 58.0% |
+| Built | 389 | 22.7% |
+| In progress | 284 | 16.5% |
+| Not started | 985 | 57.4% |
 | **Total** | **1,716** | **100.0%** |
 
 ## What the states mean
@@ -27,11 +27,11 @@ A requirement is one statement of [`CLAUDE.md`](CLAUDE.md), or one decision of a
 
 | Environment | Requirements |
 |---|--:|
-| The development host | 236 |
-| An emulator (QEMU) | 161 |
+| The development host | 239 |
+| An emulator (QEMU) | 169 |
 | A virtual machine on a real processor | 283 |
 | Physical hardware | 0 |
-| No evidence yet | 1,036 |
+| No evidence yet | 1,025 |
 
 ## By milestone
 
@@ -45,7 +45,7 @@ Each milestone counts the requirements that [`docs/ROADMAP.md`](docs/ROADMAP.md)
 | M3. SMP and scheduler | partial | 108 | 0.9% | 45.4% | 30.6% | 23.1% |
 | M4. Processes and IPC | partial | 140 | 0.7% | 69.3% | 17.1% | 12.9% |
 | M5. Storage | partial | 116 | 0.0% | 42.2% | 17.3% | 40.5% |
-| M6. Native runtime | partial | 141 | 0.0% | 9.9% | 26.3% | 63.8% |
+| M6. Native runtime | partial | 141 | 0.0% | 14.2% | 29.8% | 56.0% |
 | M7. Native packaging | not started | 80 | 2.5% | 3.7% | 13.8% | 80.0% |
 | M8. Native graphics | not started | 95 | 0.0% | 5.3% | 2.1% | 92.6% |
 | M9. Installable operating system | not started | 85 | 0.0% | 0.0% | 1.2% | 98.8% |
@@ -67,16 +67,16 @@ The requirements of `CLAUDE.md` that ask for something to be built, by the secti
 | Kernel core | §24 to §30 | 92 | 0.0% | 53.2% | 28.3% | 18.5% |
 | Devices | §31 to §38 | 110 | 0.0% | 15.4% | 5.5% | 79.1% |
 | Storage and filesystem | §39 to §41 | 37 | 0.0% | 0.0% | 16.2% | 83.8% |
-| Native applications | §42 to §47 | 79 | 0.0% | 0.0% | 22.8% | 77.2% |
+| Native applications | §42 to §47 | 79 | 0.0% | 0.0% | 24.1% | 75.9% |
 | SDK and the SDK-only rule | §48 to §49 | 48 | 0.0% | 0.0% | 2.1% | 97.9% |
 | GUI | §50 to §53 | 67 | 0.0% | 0.0% | 4.5% | 95.5% |
 | Networking, audio and peripherals | §54 to §56 | 42 | 0.0% | 0.0% | 23.8% | 76.2% |
 | Accounts, security, cryptography and privacy | §57 to §61 | 60 | 5.0% | 13.3% | 18.3% | 63.4% |
 | Versions, updates and recovery | §62 to §65 | 48 | 4.2% | 12.5% | 0.0% | 83.3% |
 | Performance, power, time and reliability | §66 to §69 | 45 | 0.0% | 8.9% | 6.7% | 84.4% |
-| Developer platform | §70 to §71 | 27 | 0.0% | 3.7% | 7.4% | 88.9% |
+| Developer platform | §70 to §71 | 27 | 0.0% | 3.7% | 11.1% | 85.2% |
 | Testing, hardware qualification and release | §72 to §76 | 69 | 1.4% | 14.5% | 11.6% | 72.5% |
-| **All fourteen areas** | | 834 | 2.0% | 15.4% | 11.6% | 71.0% |
+| **All fourteen areas** | | 834 | 2.0% | 15.4% | 11.9% | 70.7% |
 
 Outside these areas: 154 more of `CLAUDE.md` that ask for something to be built, in the header (7), §1 (69), §6 (17), §18 (17), §79 (12), §82 (17), §84 (14), the final rules (1). They are counted in "Overall", and in a milestone where the roadmap places them.
 
@@ -86,7 +86,7 @@ Each specification, standard and protocol the project relies on, with the requir
 
 | Specification | Requirements | Done | Built | In progress | Not started |
 |---|--:|--:|--:|--:|--:|
-| Unified Extensible Firmware Interface (UEFI) 2.11 | 50 | 0.0% | 48.0% | 0.0% | 52.0% |
+| Unified Extensible Firmware Interface (UEFI) 2.11 | 50 | 0.0% | 58.0% | 0.0% | 42.0% |
 | Advanced Configuration and Power Interface (ACPI) 6.6 | 20 | 0.0% | 30.0% | 10.0% | 60.0% |
 | Rust language, compiler and Cargo 1.100.0 stable, edition 2024 | 88 | 17.0% | 40.9% | 9.1% | 33.0% |
 | Intel 64 and IA-32 Architectures Software Developer's Manual current (version 093 read) | 79 | 1.3% | 77.2% | 13.9% | 7.6% |
@@ -146,7 +146,7 @@ Each specification, standard and protocol the project relies on, with the requir
 | 8042 keyboard and mouse controller not pinned yet | 2 | 0.0% | 0.0% | 50.0% | 50.0% |
 | Virtual I/O devices (virtio) 1.1 | 1 | 0.0% | 100.0% | 0.0% | 0.0% |
 | Semantic Versioning 2.0.0 | 5 | 40.0% | 40.0% | 0.0% | 20.0% |
-| Origin Native Binary Format (ONBF) docs/spec/ONBF.md | 82 | 0.0% | 1.2% | 20.7% | 78.1% |
+| Origin Native Binary Format (ONBF) docs/spec/ONBF.md | 82 | 0.0% | 1.2% | 23.2% | 75.6% |
 | Origin Interface Definition Language (OIDL) docs/spec/OIDL.md | 39 | 0.0% | 25.6% | 18.0% | 56.4% |
 
 ## Details
@@ -215,7 +215,7 @@ Each specification, standard and protocol the project relies on, with the requir
 | Section | Requirements | Done | Built | In progress | Not started |
 |---|--:|--:|--:|--:|--:|
 | §42. ORIGINS executable ABI | 14 | 0.0% | 0.0% | 57.1% | 42.9% |
-| §43. `.ose` | 14 | 0.0% | 0.0% | 71.4% | 28.6% |
+| §43. `.ose` | 14 | 0.0% | 0.0% | 78.6% | 21.4% |
 | §44. ORIGINS standard library | 15 | 0.0% | 0.0% | 0.0% | 100.0% |
 | §45. `.oapp` | 11 | 0.0% | 0.0% | 0.0% | 100.0% |
 | §46. `.osi` | 13 | 0.0% | 0.0% | 0.0% | 100.0% |
@@ -277,7 +277,7 @@ Each specification, standard and protocol the project relies on, with the requir
 
 | Section | Requirements | Done | Built | In progress | Not started |
 |---|--:|--:|--:|--:|--:|
-| §70. ORIGINS development tools | 16 | 0.0% | 6.2% | 12.5% | 81.3% |
+| §70. ORIGINS development tools | 16 | 0.0% | 6.2% | 18.8% | 75.0% |
 | §71. Native application development | 11 | 0.0% | 0.0% | 0.0% | 100.0% |
 
 **Testing, hardware qualification and release (§72 to §76)**
@@ -300,10 +300,10 @@ The requirements of each accepted ADR, one for each of its decisions.
 | ADR | Requirements | Done | Built | In progress | Not started |
 |---|--:|--:|--:|--:|--:|
 | ADR-0001: Origin Native Binary Format (ONBF) | 24 | 0.0% | 4.2% | 25.0% | 70.8% |
-| ADR-0002: Boot path from UEFI to the Framekernel (M1) | 20 | 0.0% | 65.0% | 0.0% | 35.0% |
+| ADR-0002: Boot path from UEFI to the Framekernel (M1) | 20 | 0.0% | 90.0% | 0.0% | 10.0% |
 | ADR-0003: Framekernel memory, interrupts, SMP start-up, first scheduler and first user mode (M2, M3, M4 groundwork) | 7 | 0.0% | 100.0% | 0.0% | 0.0% |
 | ADR-0004: Virtual address-space layout, higher-half kernel and KASLR | 11 | 0.0% | 81.8% | 18.2% | 0.0% |
-| ADR-0005: Process ABI, capability handles and IPC | 88 | 0.0% | 65.9% | 8.0% | 26.1% |
+| ADR-0005: Process ABI, capability handles and IPC | 88 | 0.0% | 67.1% | 10.2% | 22.7% |
 | ADR-0006: OriginFS v0, the native filesystem on-disk format | 7 | 0.0% | 0.0% | 71.4% | 28.6% |
 | ADR-0007: DMA isolation and interrupt remapping with the IOMMU (Intel VT-d and AMD-Vi) | 28 | 0.0% | 96.4% | 0.0% | 3.6% |
 | ADR-0008: Dense CPU indexes for per-CPU state; APIC IDs only as addresses | 14 | 7.1% | 92.9% | 0.0% | 0.0% |
@@ -356,11 +356,11 @@ Named in CLAUDE.md §17, §19; ADR-0002. §17 baseline: S17-01. Implemented in: 
 | A02-Am5: a bench build's minimal-program mode | built |
 | A02-Am6: a bench build's bisection mode | built |
 | A02-Am7: the boot info and the kernel stack allocated as loader data | built |
-| A02-F1: The file and where it is | not started |
-| A02-F2: The role | not started |
-| A02-F3: What a failed verification does | not started |
-| A02-F4: The boot information, version 0.9 | not started |
-| A02-F5: The CIT is never extended at run time | not started |
+| A02-F1: The file and where it is | built |
+| A02-F2: The role | built |
+| A02-F3: What a failed verification does | built |
+| A02-F4: The boot information, version 0.9 | built |
+| A02-F5: The CIT is never extended at run time | built |
 | S19-01: Implement a real x86-64 UEFI bootloader. | built |
 | S19-02: Required: Kernel image loading. | built |
 | S19-03: Required: Boot-image validation. | built |
@@ -1599,7 +1599,7 @@ Named in CLAUDE.md, header; ADR-0001. §17 baseline: none. Implemented in: `onbf
 | A01-N5: Where the check lives | not started |
 | A01-N6: What the check does not cover | not started |
 | A01-N7: A shown name cannot hide its extension | not started |
-| H-14: `.ose`: ORIGINS System Executable | not started |
+| H-14: `.ose`: ORIGINS System Executable | in progress |
 | H-15: `.osi`: ORIGINS Software Installer | not started |
 | H-16: `.oapp`: ORIGINS Application Bundle | not started |
 | H-17: `.od`: ORIGINS Driver Package | not started |
@@ -1608,7 +1608,7 @@ Named in CLAUDE.md, header; ADR-0001. §17 baseline: none. Implemented in: `onbf
 | S43-01: Create a native executable container with: File magic. | in progress |
 | S43-02: Create a native executable container with: Header version. | in progress |
 | S43-03: Create a native executable container with: Architecture. | in progress |
-| S43-04: Create a native executable container with: ABI version. | not started |
+| S43-04: Create a native executable container with: ABI version. | in progress |
 | S43-05: Create a native executable container with: A native ONBF segment table. ELF64 PIE exists only as linker output and is converted by `onbf-pack`; the loader never parses ELF (ADR-0001). | in progress |
 | S43-06: Create a native executable container with: Executable segments. | in progress |
 | S43-07: Create a native executable container with: Entry point. | in progress |
@@ -1722,7 +1722,7 @@ The milestone, feature-area and specification tables, with the number of require
 | M3. SMP and scheduler | 108 | 1 | 49 | 33 | 25 |
 | M4. Processes and IPC | 140 | 1 | 97 | 24 | 18 |
 | M5. Storage | 116 | 0 | 49 | 20 | 47 |
-| M6. Native runtime | 141 | 0 | 14 | 37 | 90 |
+| M6. Native runtime | 141 | 0 | 20 | 42 | 79 |
 | M7. Native packaging | 80 | 2 | 3 | 11 | 64 |
 | M8. Native graphics | 95 | 0 | 5 | 2 | 88 |
 | M9. Installable operating system | 85 | 0 | 0 | 1 | 84 |
@@ -1738,20 +1738,20 @@ The milestone, feature-area and specification tables, with the number of require
 | Kernel core | §24 to §30 | 92 | 0 | 49 | 26 | 17 |
 | Devices | §31 to §38 | 110 | 0 | 17 | 6 | 87 |
 | Storage and filesystem | §39 to §41 | 37 | 0 | 0 | 6 | 31 |
-| Native applications | §42 to §47 | 79 | 0 | 0 | 18 | 61 |
+| Native applications | §42 to §47 | 79 | 0 | 0 | 19 | 60 |
 | SDK and the SDK-only rule | §48 to §49 | 48 | 0 | 0 | 1 | 47 |
 | GUI | §50 to §53 | 67 | 0 | 0 | 3 | 64 |
 | Networking, audio and peripherals | §54 to §56 | 42 | 0 | 0 | 10 | 32 |
 | Accounts, security, cryptography and privacy | §57 to §61 | 60 | 3 | 8 | 11 | 38 |
 | Versions, updates and recovery | §62 to §65 | 48 | 2 | 6 | 0 | 40 |
 | Performance, power, time and reliability | §66 to §69 | 45 | 0 | 4 | 3 | 38 |
-| Developer platform | §70 to §71 | 27 | 0 | 1 | 2 | 24 |
+| Developer platform | §70 to §71 | 27 | 0 | 1 | 3 | 23 |
 | Testing, hardware qualification and release | §72 to §76 | 69 | 1 | 10 | 8 | 50 |
-| **All fourteen areas** | | 834 | 17 | 128 | 97 | 592 |
+| **All fourteen areas** | | 834 | 17 | 128 | 99 | 590 |
 
 | Specification | Requirements | Done | Built | In progress | Not started |
 |---|--:|--:|--:|--:|--:|
-| Unified Extensible Firmware Interface (UEFI) 2.11 | 50 | 0 | 24 | 0 | 26 |
+| Unified Extensible Firmware Interface (UEFI) 2.11 | 50 | 0 | 29 | 0 | 21 |
 | Advanced Configuration and Power Interface (ACPI) 6.6 | 20 | 0 | 6 | 2 | 12 |
 | Rust language, compiler and Cargo 1.100.0 stable, edition 2024 | 88 | 15 | 36 | 8 | 29 |
 | Intel 64 and IA-32 Architectures Software Developer's Manual current (version 093 read) | 79 | 1 | 61 | 11 | 6 |
@@ -1811,7 +1811,7 @@ The milestone, feature-area and specification tables, with the number of require
 | 8042 keyboard and mouse controller not pinned yet | 2 | 0 | 0 | 1 | 1 |
 | Virtual I/O devices (virtio) 1.1 | 1 | 0 | 1 | 0 | 0 |
 | Semantic Versioning 2.0.0 | 5 | 2 | 2 | 0 | 1 |
-| Origin Native Binary Format (ONBF) docs/spec/ONBF.md | 82 | 0 | 1 | 17 | 64 |
+| Origin Native Binary Format (ONBF) docs/spec/ONBF.md | 82 | 0 | 1 | 19 | 62 |
 | Origin Interface Definition Language (OIDL) docs/spec/OIDL.md | 39 | 0 | 10 | 7 | 22 |
 
 </details>

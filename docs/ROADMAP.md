@@ -35,7 +35,7 @@ These are accepted rules, not new decisions (finding F10). Each hardware test be
 - **`THREAT_MODEL_SYSCALLS.md`:** E12 (the nested NMI) and I2 (ADR-0017's controls read back on a processor in scope) before any claim about real hardware.
 - **`THREAT_MODEL_ADDRESS_SPACES.md`:** T10, which only hardware shows.
 - **`THREAT_MODEL_SYSTEM.md`,** "Any claim about real hardware": the IOMMU model's list, and ADR-0017's proofs on a processor in scope.
-- **ADR-0008 C7's correction (2026-12-03):** TASKS item 250 is done before the kernel starts more than one processor on the machine. A processor that missed its handshake may not be parked by the INIT that follows.
+- **ADR-0008 C7's correction (2026-12-03):** TASKS item 250 is done before the kernel starts more than one processor on the machine. A processor that missed its handshake may not be parked by the INIT that follows. *(Built on 2026-12-05, under QEMU only: its entry in `docs/engineering/TASKS.md`. No SMI over a real INIT has been seen.)*
 
 ## M0. Toolchain and engineering foundation
 

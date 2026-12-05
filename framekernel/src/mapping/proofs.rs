@@ -5,22 +5,26 @@
 //!
 //! # What is proved
 //!
-//! **A map request's checks** (item 143, step 4; M4 by item 239), for every request, every object
-//! size and every set of rights the handle holds:
+//! **A map request's checks** (item 143, step 4; M4 by item 239; M5 by item 244), for every request,
+//! every object size and every set of rights the handle holds:
 //! - **M1:** `Allow::from_bits` refuses a bit past the three defined, write with execute and
-//!   no read as `invalid_args`, and execute as `access_denied`, and otherwise gives `Read` or
-//!   `ReadWrite` as the bits say.
+//!   no read as `invalid_args`, and otherwise gives `Read`, `ReadWrite` or `ReadExecute` as the
+//!   bits say.
 //! - **M2:** `check` is exactly [`expected_check`], written from C6 to C8, D2 and the module's
 //!   stated order: what is allowed, then the handle's rights for it (read for any mapping, and
 //!   write too for a writable one, as M3 pins `needs` to), then whole pages inside the object,
 //!   then the placement (anywhere, or a fixed run of whole pages inside the user half). So it
 //!   accepts every request those rules allow and refuses every other, with the error they give.
+//!   Nothing of ordinary memory is executable, whatever the handle holds.
 //! - **M4** (TASKS item 239; ADR-0005 Amendment 12): the same for the display's memory. `map` alone
 //!   gives a mapping of the whole of it, read and write, and everything else has the error the rules
 //!   give it: a part of it, or without write, is `invalid_args`.
+//! - **M5** (TASKS item 244; ADR-0005 K6): the same for a sealed object, for every run the Code
+//!   Integrity Table can give and for none. Nothing of it is writable, and a mapping is executable
+//!   only if the table lists the image and every page of the mapping is in the listed run.
 //! - **M3:** `within` is "allows nothing more", and `needs` is monotone in it, with `READ` for
-//!   any mapping and `WRITE` exactly for a writable one: the link between M2's rights and the
-//!   ABI's.
+//!   any mapping, `WRITE` exactly for a writable one and `EXECUTE` exactly for one that executes:
+//!   the link between M2's rights and the ABI's. No two of the three allow both write and execute.
 //!
 //! **Pages, places and prices** (item 168), with no bound:
 //! - **F1:** `frames` is `first..first + pages` when that can be counted in a `usize`, and
@@ -142,7 +146,7 @@ use super::{
 };
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use origin_abi::rights::{MAP, READ, WRITE};
+use origin_abi::rights::{EXECUTE, MAP, READ, WRITE};
 use origin_abi::{Error, map_access, map_flags};
 use origin_frame::usercopy::{USER_END, USER_START};
 
@@ -157,22 +161,26 @@ fn allow_from_every_bits() {
     match Allow::from_bits(bits) {
         Ok(allow) => {
             kani::assert(
-                !unknown && read && !execute,
-                "only defined bits, with read, no execute",
+                !unknown && read && !(write && execute),
+                "only defined bits, with read, never write with execute",
             );
             kani::assert(
-                allow == if write { Allow::ReadWrite } else { Allow::Read },
+                allow
+                    == if write {
+                        Allow::ReadWrite
+                    } else if execute {
+                        Allow::ReadExecute
+                    } else {
+                        Allow::Read
+                    },
                 "what the bits say",
             );
             kani::cover(allow == Allow::ReadWrite, "read and write allowed");
+            kani::cover(allow == Allow::ReadExecute, "read and execute allowed");
         }
         Err(Error::InvalidArgs) => kani::assert(
             unknown || !read || (write && execute),
             "invalid_args only for an unknown bit, no read, or write with execute",
-        ),
-        Err(Error::AccessDenied) => kani::assert(
-            !unknown && read && execute && !write,
-            "access_denied only for execute",
         ),
         Err(_) => kani::assert(false, "no other error"),
     }
@@ -181,11 +189,11 @@ fn allow_from_every_bits() {
 /// `within` and `needs`: M3.
 #[kani::proof]
 fn within_is_allows_nothing_more() {
-    let pick = |b: bool| if b { Allow::ReadWrite } else { Allow::Read };
-    let (a, b) = (pick(kani::any()), pick(kani::any()));
+    let (a, b) = (any_allow(), any_allow());
     let writes = |x: Allow| x == Allow::ReadWrite;
+    let executes = |x: Allow| x == Allow::ReadExecute;
     kani::assert(
-        a.within(b) == (!writes(a) || writes(b)),
+        a.within(b) == ((!writes(a) || writes(b)) && (!executes(a) || executes(b))),
         "within: allows nothing more",
     );
     if a.within(b) {
@@ -193,10 +201,21 @@ fn within_is_allows_nothing_more() {
     }
     kani::assert(a.needs() & READ != 0, "every mapping needs read");
     kani::assert((a.needs() & WRITE != 0) == writes(a), "write needs write");
-    kani::cover(a.within(b) && a != b, "read within read and write");
+    kani::assert(
+        (a.needs() & EXECUTE != 0) == executes(a),
+        "execute needs execute",
+    );
+    kani::cover(
+        a.within(b) && writes(b) && a != b,
+        "read within read and write",
+    );
+    kani::cover(
+        a.within(b) && executes(b) && a != b,
+        "read within read and execute",
+    );
 }
 
-/// What `check` must return, written from C6 to C8, D2, Amendment 12 and the module's order, not
+/// What `check` must return, written from C6 to C8, D2, Amendment 12, K6 and the module's order, not
 /// through `check`'s helpers: what is allowed (M1 proves `from_bits` against the bits), the rights
 /// for it, the pages, what the kind has, the placement.
 fn expected_check(
@@ -207,8 +226,11 @@ fn expected_check(
 ) -> Result<Asked, Error> {
     let allow = Allow::from_bits(request.access)?;
     let needs = match (kind, allow) {
-        (Kind::Frames, Allow::Read) => READ,
+        (Kind::Frames | Kind::Display, Allow::ReadExecute)
+        | (Kind::Sealed { .. }, Allow::ReadWrite) => return Err(Error::AccessDenied),
+        (Kind::Frames | Kind::Sealed { .. }, Allow::Read) => READ,
         (Kind::Frames, Allow::ReadWrite) => READ | WRITE,
+        (Kind::Sealed { .. }, Allow::ReadExecute) => READ | EXECUTE,
         (Kind::Display, _) => MAP,
     };
     if held & needs != needs {
@@ -227,6 +249,19 @@ fn expected_check(
     }
     if kind == Kind::Display && (allow == Allow::Read || pages != object_pages) {
         return Err(Error::InvalidArgs);
+    }
+    if let Kind::Sealed { executable } = kind
+        && allow == Allow::ReadExecute
+    {
+        // In u128, exactly: the run the table lists may be any two numbers.
+        let Some((from, count)) = executable else {
+            return Err(Error::AccessDenied);
+        };
+        let listed = u128::from(from)..u128::from(from) + u128::from(count);
+        let last = u128::from(first) + u128::from(pages) - 1;
+        if !listed.contains(&u128::from(first)) || !listed.contains(&last) {
+            return Err(Error::AccessDenied);
+        }
     }
     let place = match request.flags {
         0 if request.address == 0 => Place::Anywhere,
@@ -338,13 +373,57 @@ fn check_every_request_on_the_display() {
     );
 }
 
+/// `check` for every request on a sealed object, every size of it, every set of rights and every
+/// answer of the Code Integrity Table: M5, exactly.
+#[kani::proof]
+fn check_every_request_on_a_sealed_object() {
+    let request = Request {
+        access: kani::any(),
+        flags: kani::any(),
+        offset: kani::any(),
+        length: kani::any(),
+        address: kani::any(),
+    };
+    let object_pages: u64 = kani::any();
+    let held: u32 = kani::any();
+    let executable: Option<(u64, u64)> = kani::any();
+    let kind = Kind::Sealed { executable };
+    let got = check(kind, &request, object_pages, held);
+    kani::assert(
+        got == expected_check(kind, &request, object_pages, held),
+        "check on a sealed object is exactly what K6 allows, in the module's order",
+    );
+    if let Ok(asked) = got {
+        kani::assert(
+            asked.allow != Allow::ReadWrite,
+            "nothing of a sealed object is writable",
+        );
+        kani::assert(
+            asked.allow != Allow::ReadExecute || held & EXECUTE != 0 && executable.is_some(),
+            "execute needs the right and a listed image",
+        );
+        kani::cover(
+            asked.allow == Allow::ReadExecute && asked.pages > 1 && asked.pages < object_pages,
+            "some pages of a listed image are executable",
+        );
+        kani::cover(
+            executable.is_none() && asked.allow == Allow::Read,
+            "an image the table does not list is read",
+        );
+    }
+    kani::cover(
+        got == Err(Error::AccessDenied) && held & (READ | EXECUTE) == READ | EXECUTE,
+        "every right does not make every page executable",
+    );
+}
+
 // ---- TASKS item 168: pages, places and prices ----
 
 fn any_allow() -> Allow {
-    if kani::any() {
-        Allow::ReadWrite
-    } else {
-        Allow::Read
+    match kani::any::<u8>() {
+        0 => Allow::ReadWrite,
+        1 => Allow::ReadExecute,
+        _ => Allow::Read,
     }
 }
 

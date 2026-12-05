@@ -292,6 +292,8 @@ pub(crate) fn prove(com1: &mut Console, bsp: CpuIndex, tsc_hz: u64) -> bool {
                 false,
                 alloc::format!("stopped at call {number} from {address:#x}"),
             ),
+            // None of these maps an image.
+            Some(Ending::Damaged(damaged)) => (false, alloc::format!("touched {damaged}")),
             None => (false, alloc::string::String::from("did not end")),
         };
         let right = right && got_report == Some(want_report);

@@ -6,6 +6,9 @@
 // what this file generates, or if this file's ABI is not the one origin.kernel.lock records.
 // Nothing else is generated from it yet: origin.core and its C entry points come with step 4. The
 // comparison with the hand-written ABI is in docs/engineering/OIDL_KERNEL_COMPARISON.md.
+//
+// Minor 0.9 is the sealed image's (TASKS item 244). The calls that make a process from one (TASKS
+// item 246) join it if no release carries 0.9 by then, and are a minor of their own otherwise.
 
 /// The Framekernel's system calls: what the kernel offers a process (ADR-0005).
 /// Everything here reaches a program only through origin.core (ADR-0011 N5); the numbers are
@@ -97,6 +100,12 @@ const memory_object_rights: rights = read | write | map | duplicate | transfer;
 /// nothing more, and stays until it is closed.
 @since(0.8)
 const display_rights: rights = map;
+
+/// The rights of a handle to a sealed image (ADR-0005 K5): it can be read and executed through a
+/// mapping, as memory_map says, never written, and neither duplicated nor sent. The kernel makes every
+/// such handle; no call makes one.
+@since(0.9)
+const sealed_image_rights: rights = read | map | execute;
 
 /// The rights of a new event (ADR-0005 C6; Amendment 7, F6).
 @since(0.6)
@@ -213,6 +222,11 @@ enum start_role: u32 {
     /// map. A process that was not lent the display has no such entry.
     @since(0.8)
     display = 6;
+    /// The image of a program that the boot loader verified: its entry's type is memory_object and
+    /// its rights are sealed_image_rights (ADR-0005 K5). A process that was not given one has no such
+    /// entry.
+    @since(0.9)
+    image = 7;
 }
 
 /// The start record's header (ADR-0005 P6, C4). The kernel writes the record before a process's
@@ -266,8 +280,8 @@ bits map_access: u32 {
     read = 0;
     /// Write.
     write = 1;
-    /// Execute: refused until the Code Integrity Table exists (ONBF §8.2), and an anonymous
-    /// object never has the right.
+    /// Execute: only of a sealed image that the Code Integrity Table lists, and only of the pages it
+    /// lists (ONBF §8.2; ADR-0005 K6). An anonymous object is never executable.
     execute = 2;
 }
 
@@ -488,7 +502,8 @@ interface kernel {
     /// D5).
     /// The mapping holds the object: closing a handle never unmaps, but for the display's
     /// (handle_close). access_denied: the object's handle lacks read, or write for a writable
-    /// mapping, or execute was asked.
+    /// mapping, or execute for one that executes; or execute was asked of anything but a sealed
+    /// image's listed pages.
     /// invalid_args: a malformed request, or a fixed address any page of which is mapped.
     /// limit: past the process's mappings, or its page tables are full, or eight places
     /// drawn at random in a row were all taken. not_supported: the kernel's random-number
@@ -498,6 +513,12 @@ interface kernel {
     /// and writable, in the caller's own process. invalid_args: a part of it, or without write.
     /// access_denied: into another process, or after the kernel took the display back. limit: it
     /// is mapped already.
+    /// A sealed image (since 0.9; ADR-0005 K5 and K6) is never mapped writable: access_denied. It is
+    /// mapped executable only if the Code Integrity Table lists the image and every page of the mapping
+    /// is in the run listed as its code: access_denied. Each page is compared with its hash the first
+    /// time it is touched. A page that is not what its hash says is not mapped, and the thread that
+    /// touched it ends with an integrity fault; so does a thread whose system call was to read from it,
+    /// after the call has failed and given back what it held.
     @since(0.5)
     method memory_map = 12 (
         /// The process whose address space changes: write is needed, the caller's own
@@ -532,7 +553,7 @@ interface kernel {
 
     /// Reduces what one whole mapping allows (ADR-0005 P7, C7, D3). When it returns, no processor
     /// uses the old access. access_denied: the new access is not within the old one, or the mapping
-    /// is the display's, which stays as it was made.
+    /// is the display's, which stays as it was made. So execute can be taken away and never given.
     /// invalid_args, should_wait and timed_out as for memory_unmap.
     @since(0.5)
     method memory_protect = 14 (

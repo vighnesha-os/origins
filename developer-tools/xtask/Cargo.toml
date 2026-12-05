@@ -27,7 +27,8 @@ origin-test-reserved-memory = { path = "../../tests/emulator/reserved-memory" }
 # out `origin.core` and the carried programs, and signs the boot tests' images; `xtask` reaches
 # `onbf-sign` only through it (`onbf_pack::sign`).
 oidl = { path = "../oidl" }
-onbf-pack = { path = "../onbf-pack" }
+# The feature is for the boots of an image the loader must refuse (`first_program`, TASKS item 245).
+onbf-pack = { path = "../onbf-pack", features = ["refused-images"] }
 # The package a tester starts (TASKS item 253), and the types a QEMU machine is described with.
 alpha-package = { path = "../alpha-package" }
 # ONBF's two parsers compared (TASKS item 164), called in process like the host tools above.

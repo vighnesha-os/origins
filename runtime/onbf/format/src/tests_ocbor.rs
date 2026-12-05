@@ -271,10 +271,10 @@ pub(crate) fn krn_entries() -> Vec<(u64, Vec<u8>)> {
         (24, array(&[uint(1), uint(0)])),
     ]
 }
-fn cbor_true() -> Vec<u8> {
+pub(crate) fn cbor_true() -> Vec<u8> {
     vec![0xF5]
 }
-fn cbor_false() -> Vec<u8> {
+pub(crate) fn cbor_false() -> Vec<u8> {
     vec![0xF4]
 }
 
@@ -289,22 +289,22 @@ fn krn_with(edit: impl FnOnce(&mut Vec<(u64, Vec<u8>)>)) -> Vec<u8> {
     e.sort_by_key(|(k, _)| *k);
     map(&e)
 }
-fn set(e: &mut Vec<(u64, Vec<u8>)>, key: u64, value: Vec<u8>) {
+pub(crate) fn set(e: &mut Vec<(u64, Vec<u8>)>, key: u64, value: Vec<u8>) {
     match e.iter_mut().find(|(k, _)| *k == key) {
         Some(slot) => slot.1 = value,
         None => e.push((key, value)),
     }
 }
-fn remove(e: &mut Vec<(u64, Vec<u8>)>, key: u64) {
+pub(crate) fn remove(e: &mut Vec<(u64, Vec<u8>)>, key: u64) {
     e.retain(|(k, _)| *k != key);
 }
 fn decode_err(doc: &[u8]) -> ManifestError {
     KrnManifest::decode(doc).expect_err("expected a manifest error")
 }
-fn top(key: u64) -> FieldPath {
+pub(crate) fn top(key: u64) -> FieldPath {
     FieldPath { key, sub: None }
 }
-fn sub(key: u64, s: u64) -> FieldPath {
+pub(crate) fn sub(key: u64, s: u64) -> FieldPath {
     FieldPath { key, sub: Some(s) }
 }
 

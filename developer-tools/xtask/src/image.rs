@@ -62,11 +62,16 @@ pub(crate) const PREBUILT_CRATES: &[&str] = &["core", "alloc", "compiler_builtin
 /// added here on purpose.
 const PREBUILT_SYMBOLS: &[&str] = &["memcpy", "memmove", "memset", "memcmp", "__udivti3"];
 
-/// The two parts of the processor start-up trampoline that are 16-bit and 32-bit code
-/// (`framekernel/frame/src/smp.rs`). Read as 64-bit code they are nonsense, and they never
+/// The parts of the processor start-up trampoline that are 16-bit and 32-bit code
+/// (`framekernel/frame/src/smp.rs`). The 16-bit code has two labels, the second inside its first
+/// instructions, where each copy gets its address. Read as 64-bit code they are nonsense, and they never
 /// run where the image holds them: each processor runs a copy once, before it has a
 /// scheduler. The trampoline's 64-bit part is read like any other function.
-const NOT_LONG_MODE: &[&str] = &["origin_ap_trampoline_start", "origin_ap_trampoline_32"];
+const NOT_LONG_MODE: &[&str] = &[
+    "origin_ap_trampoline_start",
+    "origin_ap_trampoline_page",
+    "origin_ap_trampoline_32",
+];
 
 /// How far back from an indirect jump the load of a table entry is looked for.
 const WINDOW: usize = 8;

@@ -41,7 +41,7 @@ origin-kernel: SMP: 2 of 2 enabled processors online; trampoline identity pages 
 origin-kernel: preemptive multitasking: 4 non-yielding threads on 2 CPUs all ran, in 507 ms
 ```
 
-- **What it shows:** the kernel started every processor the firmware enables. On each one, two threads that never give up the processor both made progress, so the kernel took the processor away from each in turn.
+- **What it shows:** the kernel started every processor the firmware enables. (Since TASKS item 250, 2026-12-05, the first line ends `; the kernel's own tables map none of the start-up pages: true`.) On each one, two threads that never give up the processor both made progress, so the kernel took the processor away from each in turn.
 - **Where it is in the code:** `framekernel/frame/src/smp.rs` prints the count of processors online beside the count the firmware enables. `framekernel/src/sched.rs` prints the second line only if, on every processor, both threads counted and enough switches between them happened.
 - **The machine:** two processors unless `ORIGIN_QEMU_SMP` names another count (`developer-tools/xtask/src/settings.rs`).
 

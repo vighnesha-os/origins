@@ -16,7 +16,7 @@ One row for each statement of CLAUDE.md in the forty rules and the two closing l
 | F-10 | 10. ORIGINS SDK must provide real native APIs. | rule | both/hw | 19 | not-started | - | - | - | - | none | - | - |
 | F-11 | 11. ORIGINS UI must not depend on hidden CLI calls. | rule | both/hw | 20 | not-started | - | - | - | - | none | - | - |
 | F-12 | 12. ORIGINS Desktop must provide genuine native interaction, in both editions. | rule | both/hw | 49 | not-started | - | - | - | - | none | - | - |
-| F-13 | 13. `.ose`, `.osl`, `.osi`, `.oapp` and `.od` must be implemented as actual validated ONBF formats. | rule | both/hw | 18 | not-started | - | - | - | - | none | ONBF is implemented for the kernel's image only. | - |
+| F-13 | 13. `.ose`, `.osl`, `.osi`, `.oapp` and `.od` must be implemented as actual validated ONBF formats. | rule | both/hw | 18 | not-started | - | - | - | - | none | ONBF is implemented for the kernel's image, and for `.ose` in host tests only (TASKS item 238). | - |
 | F-14 | 14. Hardware functionality must not be fabricated. | rule | both/hw | 8 | not-started | - | - | - | - | none | - | - |
 | F-15 | 15. Filesystem integrity and recovery are mandatory. | rule | both/hw | 11 | not-started | - | - | - | - | none | - | - |
 | F-16 | 16. Security and correctness cannot be waived for performance. | rule | both/hw | 16 | not-started | - | - | - | - | none | - | - |

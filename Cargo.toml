@@ -149,7 +149,9 @@ unreachable_pub = "warn"
 # 242). Only `cargo xtask boot-panic` sets it, into `target/panic-boot`, as above.
 # `cfg(origin_alpha)`: the developer alpha's kernel, which shows a program's picture after the
 # verdict (TASKS item 240). Only `cargo xtask boot-alpha` sets it, into `target/alpha`, as above.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)', 'cfg(origin_bench)', 'cfg(origin_bench_minimal)', 'cfg(origin_bench_bisect)', 'cfg(origin_bench_kernel)', 'cfg(origin_stack_measure)', 'cfg(origin_stack_overflow)', 'cfg(origin_panic_boot)', 'cfg(origin_alpha)'] }
+# `cfg(origin_late_ap)`: processors that go on after the boot processor gave up on them (TASKS item
+# 250). Only `cargo xtask boot-late-ap` sets it, into `target/late-ap`, as above.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)', 'cfg(origin_bench)', 'cfg(origin_bench_minimal)', 'cfg(origin_bench_bisect)', 'cfg(origin_bench_kernel)', 'cfg(origin_stack_measure)', 'cfg(origin_stack_overflow)', 'cfg(origin_panic_boot)', 'cfg(origin_alpha)', 'cfg(origin_late_ap)'] }
 
 [workspace.lints.clippy]
 # CLAUDE.md §13 and final rule 5: every unsafe boundary documents its invariants.

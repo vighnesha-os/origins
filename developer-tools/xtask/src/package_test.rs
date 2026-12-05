@@ -44,9 +44,9 @@ use crate::process_tree::{self, Running};
 use crate::settings::Settings;
 use crate::{
     Accel, BOOT_VERDICT, Completed, HALT_LINE, IOAPIC_FAILED, LATE_TIMER, RTC_BASE_MARKER, Result,
-    Scenario, alpha, check_kernel_log, disk, is_pin_limit, package_lines, read_file, serial,
-    serial_line, stack_window_lines, swap_marker, system, target_dir, turns, verdict_failed_beyond,
-    verdict_so_far,
+    Scenario, alpha, check_kernel_lines, disk, first_program, is_pin_limit, package_lines,
+    read_file, serial, serial_line, stack_window_lines, swap_marker, system, target_dir, turns,
+    verdict_failed_beyond, verdict_so_far,
 };
 
 /// Where the package is unpacked: a name with what a careless script stumbles over.
@@ -315,7 +315,9 @@ impl Tester<'_> {
                 exited: false,
                 quiet_before_exit: None,
             };
-            check_kernel_log(&done, &self.machine(&chosen))?;
+            // The lines of the program that the package leaves out, held to their empty form.
+            check_kernel_lines(&done, &self.machine(&chosen))?;
+            first_program::check_none_listed(&log, &log)?;
         } else {
             println!(
                 "xtask: package-test: QEMU {} is not {TESTED}, so the kernel's log was held to its verdict, the network's results, the program's picture and the last line alone",
@@ -738,6 +740,8 @@ impl Start {
 /// The boot that a start must be, on `machine` with this version of QEMU.
 fn scenario(machine: &Settings, version: &str) -> Scenario {
     let mut scenario = alpha::scenario(machine);
+    // The package holds no program file, where every boot test's medium has one (`first_program`).
+    first_program::left_out(&mut scenario, machine);
     // The machine has this computer's clock, which `right_time` reads.
     swap_marker(
         &mut scenario,
@@ -958,7 +962,8 @@ mod tests {
         alpha::scenario(&base.of_the_package())
     }
 
-    /// A start is held to every failure that a boot test is, but for a timer that came late.
+    /// A start is held to every failure that a boot test is, but for a timer that came late, and
+    /// to the lines of a program that the package does not hold.
     #[test]
     fn a_late_timer_alone_is_let_through() {
         for accel in [Accel::Tcg, Accel::Kvm] {
@@ -971,6 +976,7 @@ mod tests {
             for version in [TESTED, "8.2.2"] {
                 let mut start = scenario(&machine, version).failures;
                 assert!(!start.contains(&LATE_TIMER));
+                start.retain(|f| !first_program::WITH_A_PROGRAM.contains(f));
                 start.push(LATE_TIMER);
                 start.sort_unstable();
                 boot.sort_unstable();
@@ -987,6 +993,54 @@ mod tests {
             assert_eq!(markers.iter().find(missing), None);
             let seven = |m: &&String| m.contains("7 functions") || m.contains("count=7");
             assert_eq!(markers.iter().find(seven), None);
+        }
+    }
+
+    /// The package holds no program file (`first_program` says why): a start asks for the loader's
+    /// line that it is absent, the kernel's empty table and the sealed images' proof with nothing to
+    /// prove, and fails where the loader or the kernel says that it listed one. `boot-alpha` boots
+    /// from a medium that has the program, and asks for it still.
+    #[test]
+    fn the_package_s_start_asks_for_no_program() {
+        let asks = |markers: &[String], line: &str| markers.iter().any(|m| m.starts_with(line));
+        for accel in [Accel::Tcg, Accel::Kvm] {
+            let machine = Settings {
+                accel,
+                ..Settings::default()
+            }
+            .of_the_package();
+            let boot = alpha::scenario(&machine).markers;
+            for version in [TESTED, "8.2.2"] {
+                let start = scenario(&machine, version);
+                assert_eq!(
+                    start.markers.iter().find(|m| m.starts_with("xtask: ")),
+                    None
+                );
+                for line in [
+                    first_program::VERIFIED,
+                    first_program::COST,
+                    first_program::LISTED,
+                    first_program::ONE_LISTED,
+                    "origin-kernel: sealed image: a map of its ",
+                    "origin-kernel: code integrity: page ",
+                ] {
+                    assert!(!asks(&start.markers, line), "{version}: {line:?}");
+                    assert!(asks(&boot, line), "{line:?}");
+                }
+                for line in first_program::WITH_A_PROGRAM {
+                    assert!(start.failures.contains(&line), "{version}: {line:?}");
+                }
+            }
+            let start = scenario(&machine, TESTED).markers;
+            let at = |line: &str| start.iter().position(|m| m.starts_with(line)).unwrap();
+            let absent = format!("{}absent", first_program::NO_PROGRAM);
+            assert!(start.contains(&absent));
+            assert!(at(&absent) < at(crate::HANDOVER_LINE));
+            assert!(at(crate::HANDOVER_LINE) < at(first_program::NONE_LISTED));
+            assert!(at(first_program::NONE_LISTED) < at(crate::BOOT_STEPS_LINE));
+            assert!(start.iter().any(|m| m == first_program::NO_IMAGE));
+            let sealed = |m: &&String| m.starts_with("origin-kernel: sealed image: ");
+            assert_eq!(start.iter().filter(sealed).count(), 1);
         }
     }
 

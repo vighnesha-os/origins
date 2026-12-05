@@ -22,22 +22,37 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode};
 
 use onbf_pack::sign::{self, HostKey, SignOptions, Signer};
-use onbf_pack::{KrnOptions, Random, RandomError, Toolchain, carried, corelib, krn};
+use onbf_pack::{
+    ExeOptions, KrnOptions, Random, RandomError, Stack, Toolchain, carried, corelib, exe, krn,
+};
 
 const USAGE: &str = "\
 usage: onbf-pack krn --input <kernel.elf> --output <kernel.onbf> [options]
+       onbf-pack exe --input <program.elf> --output <program.ose> --name <name>
+                     --imports <file> --stack-reserve N --stack-commit N
+                     [--core-exports <list>] [options]
        onbf-pack carried --input <program.elf> --name <name> --variable <VAR> --out <dir>
                          [--core-exports <list>]
        onbf-pack corelib --input <origin.core> --exports <list> --variable <VAR> --out <dir>
        onbf-pack sign --input <kernel.onbf> --output <signed.onbf> --key <file>
                       --signing-time <seconds>
+       onbf-pack sign-program --input <program.ose> --output <signed.ose> --key <file>
+                              --id <text> --signing-time <seconds>
        onbf-pack keygen --key <file> --public-ed25519 <file> --public-mldsa <file>
                         [--insecure-test-seed <text>]
 
 krn converts the Framekernel's ELF64 x86-64 PIE (rust-lld output) into an unsigned KRN image
 (docs/spec/ONBF.md §6.1.2, §6.5).
 
-krn options:
+exe converts a program's ELF64 x86-64 PIE into an unsigned EXE image (§6.1; errata EX3 to EX7),
+and writes the table of its import slots beside it, which the image has no section for yet.
+  --name NAME          the program's name in that table, a lower-case Rust identifier
+  --imports FILE       where the table goes: a Rust file for the build of the loader
+  --stack-reserve N    the first thread's stack: the address space it takes, in bytes
+  --stack-commit N     how much of it is committed at the start, in bytes
+  --core-exports LIST  as for `carried`
+
+krn and exe options:
   --cpu-features N     required CPU features beyond x86-64-v3, as a registry bitset
                        (decimal or 0x hex; bits 0-5 only; default 0)
   --flags STR          canonical compiler and linker flags; the manifest records their
@@ -64,7 +79,10 @@ is the listed stubs and nothing else, with one `syscall` in each, no writable da
 to relocate.
 
 sign signs an unsigned KRN image in the role origin-kernel (ONBF §7.1-§7.2), with a key from
-`keygen`, and checks the result with the boot loader's code.
+`keygen`, and checks the result with the boot loader's code. sign-program does the same for an
+unsigned EXE image that the boot loader reads, in the role origin-boot-program (errata EX2).
+Each refuses the other's images.
+  --id TEXT            the program's ID in the signed statement, printable ASCII
   --signing-time N     the statement's claimed signing time, seconds since 1970-01-01 UTC
                        (decimal or 0x hex); informational only, and never taken from the clock
 
@@ -132,9 +150,24 @@ const KRN_OPTIONS: &[&str] = &[
     "--rustc-commit",
     "--llvm-version",
 ];
+const EXE_OPTIONS: &[&str] = &[
+    "--input",
+    "--output",
+    "--name",
+    "--imports",
+    "--stack-reserve",
+    "--stack-commit",
+    "--core-exports",
+    "--cpu-features",
+    "--flags",
+    "--rustc-version",
+    "--rustc-commit",
+    "--llvm-version",
+];
 const CARRIED_OPTIONS: &[&str] = &["--input", "--name", "--variable", "--out", "--core-exports"];
 const CORELIB_OPTIONS: &[&str] = &["--input", "--exports", "--variable", "--out"];
 const SIGN_OPTIONS: &[&str] = &["--input", "--output", "--key", "--signing-time"];
+const SIGN_PROGRAM_OPTIONS: &[&str] = &["--input", "--output", "--key", "--id", "--signing-time"];
 const KEYGEN_OPTIONS: &[&str] = &[
     "--key",
     "--public-ed25519",
@@ -164,12 +197,17 @@ fn main() -> ExitCode {
     }
 }
 
-/// Parses a decimal or `0x`-prefixed hexadecimal number.
+/// Parses a decimal or `0x`-prefixed hexadecimal number: digits only, with no sign, which `std`'s
+/// parser would take.
 fn parse_number(text: &str) -> Option<u64> {
-    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        Some(hex) => u64::from_str_radix(hex, 16).ok(),
-        None => text.parse().ok(),
+    let (digits, radix) = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => (hex, 16),
+        None => (text, 10),
+    };
+    if !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
     }
+    u64::from_str_radix(digits, radix).ok()
 }
 
 /// Parses `--name value` pairs against `known`. Returns `None` for `-h` or `--help`.
@@ -273,15 +311,19 @@ fn run(args: &[OsString]) -> Result<Option<String>, Failure> {
     let mut rest = args.iter();
     let command = match rest.next().and_then(|a| a.to_str()) {
         Some("-h" | "--help") => return Ok(None),
-        Some(command @ ("krn" | "carried" | "corelib" | "sign" | "keygen")) => command,
+        Some(
+            command @ ("krn" | "exe" | "carried" | "corelib" | "sign" | "sign-program" | "keygen"),
+        ) => command,
         Some(other) => return Err(usage(format!("unknown command `{other}`"))),
         None => return Err(usage("no command given".into())),
     };
     let known = match command {
         "krn" => KRN_OPTIONS,
+        "exe" => EXE_OPTIONS,
         "carried" => CARRIED_OPTIONS,
         "corelib" => CORELIB_OPTIONS,
         "sign" => SIGN_OPTIONS,
+        "sign-program" => SIGN_PROGRAM_OPTIONS,
         _ => KEYGEN_OPTIONS,
     };
     let Some(options) = parse_options(rest, known)? else {
@@ -289,9 +331,11 @@ fn run(args: &[OsString]) -> Result<Option<String>, Failure> {
     };
     match command {
         "krn" => pack_krn(options),
+        "exe" => pack_exe(options),
         "carried" => describe_carried(options),
         "corelib" => describe_corelib(options),
         "sign" => sign_krn(options),
+        "sign-program" => sign_program(options),
         _ => keygen(options),
     }
     .map(Some)
@@ -332,6 +376,96 @@ fn pack_krn(mut options: Options) -> Result<String, Failure> {
         packed.sections,
         packed.segments,
         packed.relocations,
+        packed.bytes.len()
+    ))
+}
+
+/// Refuses two of `paths` that name one file, whatever way each is written. A path that names
+/// nothing yet is compared by its directory and its name there.
+fn distinct(paths: &[(&str, &Path)]) -> Result<(), Failure> {
+    let place = |path: &Path| {
+        fs::canonicalize(path).ok().or_else(|| {
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+            let directory = fs::canonicalize(parent.unwrap_or(Path::new("."))).ok()?;
+            Some(directory.join(path.file_name()?))
+        })
+    };
+    for (i, (option, path)) in paths.iter().enumerate() {
+        let same = |(_, other): &&(&str, &Path)| {
+            other == path || place(path).is_some_and(|at| Some(at) == place(other))
+        };
+        if let Some((other, _)) = paths.iter().take(i).find(same) {
+            return Err(Failure::Usage(format!(
+                "{other} and {option} are the same file, {}",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn pack_exe(mut options: Options) -> Result<String, Failure> {
+    let input = PathBuf::from(options.require("--input")?);
+    let output = PathBuf::from(options.require("--output")?);
+    let imports = PathBuf::from(options.require("--imports")?);
+    let name = options
+        .text("--name")?
+        .ok_or_else(|| Failure::Usage("--name is required".into()))?;
+    let mut size = |option: &str| {
+        options
+            .number(option)?
+            .ok_or_else(|| Failure::Usage(format!("{option} is required")))
+    };
+    let stack = Stack {
+        reserve: size("--stack-reserve")?,
+        commit: size("--stack-commit")?,
+    };
+    let exports = options.take("--core-exports").map(PathBuf::from);
+    let mut paths = vec![
+        ("--input", input.as_path()),
+        ("--output", output.as_path()),
+        ("--imports", imports.as_path()),
+    ];
+    if let Some(exports) = &exports {
+        paths.push(("--core-exports", exports.as_path()));
+    }
+    distinct(&paths)?;
+    let elf = read_input(&input)?;
+    let listing = match &exports {
+        None => None,
+        Some(exports) => Some(read_listing(exports)?),
+    };
+    let cpu_features = options.number("--cpu-features")?.unwrap_or(0);
+    let flags = options.text("--flags")?.unwrap_or_default();
+    let packed = exe::pack(
+        &elf,
+        &ExeOptions {
+            cpu_features,
+            flags,
+            toolchain: toolchain(&mut options)?,
+            stack,
+            core: listing.as_ref(),
+        },
+    )
+    .map_err(conversion)?;
+    let table = packed.imports.rust(&name).map_err(conversion)?;
+    if imports.exists() && !exe::may_replace(&name, &read_input(&imports)?) {
+        return Err(conversion(format!(
+            "{} is there and is no earlier table of {name}: nothing written",
+            imports.display()
+        )));
+    }
+    // The table first. If the image then cannot be written, an older image may stay beside the new
+    // table, which names the image it is for by its build_id.
+    write_output(&imports, table.as_bytes())?;
+    write_output(&output, &packed.bytes)?;
+    Ok(format!(
+        "onbf-pack: wrote EXE {}: {} sections, {} segments, {} relocations, {} imports, {} bytes",
+        output.display(),
+        packed.sections,
+        packed.segments,
+        packed.relocations,
+        packed.imports.slots.len(),
         packed.bytes.len()
     ))
 }
@@ -533,7 +667,14 @@ fn write_all_new(files: &[(&Path, &[u8], u32)]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn sign_krn(mut options: Options) -> Result<String, Failure> {
+/// Signs the image `--input` with the key `--key` and the library function `sign`, and writes it
+/// to `--output`. Returns the line that says so: `profile` and `role` are that function's own.
+fn sign_image(
+    mut options: Options,
+    profile: &str,
+    role: &str,
+    sign: impl FnOnce(&[u8], &HostKey, &SignOptions) -> Result<Vec<u8>, sign::SignError>,
+) -> Result<String, Failure> {
     let input = PathBuf::from(options.require("--input")?);
     let output = PathBuf::from(options.require("--output")?);
     let key = PathBuf::from(options.require("--key")?);
@@ -549,17 +690,13 @@ fn sign_krn(mut options: Options) -> Result<String, Failure> {
     }
     let image = read_input(&input)?;
     let signer = load_key(&key)?;
-    let signed = sign::sign_krn(
-        &image,
-        &signer,
-        &SignOptions {
-            claimed_signing_time,
-        },
-    )
-    .map_err(conversion)?;
+    let options = SignOptions {
+        claimed_signing_time,
+    };
+    let signed = sign(&image, &signer, &options).map_err(conversion)?;
     write_output(&output, &signed)?;
     Ok(format!(
-        "onbf-pack: signed KRN {} in the role origin-kernel{}, key ID {}: {} bytes",
+        "onbf-pack: signed {profile} {} in the role {role}{}, key ID {}: {} bytes",
         output.display(),
         if signer.is_test_key() {
             " with a TEST KEY"
@@ -569,6 +706,24 @@ fn sign_krn(mut options: Options) -> Result<String, Failure> {
         sign::hex(&signer.public_keys().key_id()),
         signed.len()
     ))
+}
+
+fn sign_krn(options: Options) -> Result<String, Failure> {
+    sign_image(options, "KRN", "origin-kernel", |image, signer, options| {
+        sign::sign_krn(image, signer, options)
+    })
+}
+
+fn sign_program(mut options: Options) -> Result<String, Failure> {
+    let id = options
+        .text("--id")?
+        .ok_or_else(|| Failure::Usage("--id is required".into()))?;
+    sign_image(
+        options,
+        "EXE",
+        "origin-boot-program",
+        |image, signer, options| sign::sign_program(image, signer, &id, options),
+    )
 }
 
 fn keygen(mut options: Options) -> Result<String, Failure> {

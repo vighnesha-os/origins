@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use crate::Refusal;
 use crate::bytes::hex;
 use crate::container::{self, Image, kind};
-use crate::manifest::{self, Manifest, Toolchain};
+use crate::manifest::{self, Manifest, Program, Toolchain};
 use crate::merkle;
 use crate::relocs;
 use crate::sha2::sha256;
@@ -258,7 +258,7 @@ fn structure_lines(out: &mut String, img: &Image) {
     }
 }
 
-/// The `integrity` stage (VERDICT.md §4.4): its detail lines, or a refusal.
+/// The `integrity` stage (VERDICT.md §4.5): its detail lines, or a refusal.
 fn integrity(file: &[u8], img: &Image) -> Result<String, Refusal> {
     let mut lines = String::new();
     for (i, s) in img.sections.iter().enumerate() {
@@ -325,19 +325,38 @@ fn toolchain_fields(t: &Toolchain) -> String {
     )
 }
 
+fn program_fields(p: &Program) -> String {
+    format!(
+        "build_id={} {} cpu_features={} shstk={} ibt={} entry={}",
+        hex(&p.build_id),
+        toolchain_fields(&p.toolchain),
+        p.cpu_features,
+        u8::from(p.shstk),
+        u8::from(p.ibt),
+        p.entry
+    )
+}
+
 fn manifest_lines(out: &mut String, m: &Manifest) {
     match m {
         Manifest::Schema => out.push_str("manifest ok schema=1\n"),
+        Manifest::Exe(e) => {
+            let _ = writeln!(
+                out,
+                "manifest ok schema=1 {} abi={},{} image_span={} stack_reserve={} stack_commit={}",
+                program_fields(&e.program),
+                e.abi.0,
+                e.abi.1,
+                e.image_span,
+                e.stack_reserve,
+                e.stack_commit
+            );
+        }
         Manifest::Krn(k) => {
             let _ = writeln!(
                 out,
-                "manifest ok schema=1 build_id={} {} cpu_features={} shstk={} ibt={} entry={} boot_info_abi={},{}",
-                hex(&k.build_id),
-                toolchain_fields(&k.toolchain),
-                k.cpu_features,
-                u8::from(k.shstk),
-                u8::from(k.ibt),
-                k.entry,
+                "manifest ok schema=1 {} boot_info_abi={},{}",
+                program_fields(&k.program),
                 k.boot_info_abi.0,
                 k.boot_info_abi.1
             );

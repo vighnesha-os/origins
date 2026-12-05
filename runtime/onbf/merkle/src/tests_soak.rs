@@ -233,6 +233,7 @@ fn error_name(e: Error) -> &'static str {
     match e {
         Error::TooLarge => "TooLarge",
         Error::HashBlocksLength { .. } => "HashBlocksLength",
+        Error::LeafCount { .. } => "LeafCount",
         Error::BlockIndex(_) => "BlockIndex",
         Error::BlockLength { .. } => "BlockLength",
         Error::HashMismatch { level: 1 } => "HashMismatch 1",

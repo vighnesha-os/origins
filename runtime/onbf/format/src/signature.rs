@@ -1,21 +1,21 @@
 //! The ONBF signature block (ONBF §7.1–§7.2) with the owner's encodings S1–S4
 //! (`docs/spec/ONBF-signature-encoding.md`, decided 2026-11-07).
 //!
-//! Parsing only: the block structure, every field's type and length, Appendix A's limits on
-//! the block and the chain, and the cross-field rules (the statement's role equals the
-//! entry's; the suite is fixed by the role; the ML-DSA signature length is fixed by the
-//! suite; no entry twice). A statement's version must be SemVer 2.0 (S3); its `id` must be
-//! non-empty printable ASCII, which is trivially NFC (errata O1). The
-//! cryptographic checks
-//! (the content digest, both signatures over [`Statement::bytes`] with the role's context
-//! string, the certificate chain) belong to the verifier, which uses `origin-crypto`.
+//! Parsing only: the block structure, every field's type and length, Appendix A's limit on the
+//! block, and the cross-field rules (the statement's role equals the entry's; the suite is fixed
+//! by the role; the ML-DSA signature length is fixed by the suite; no entry twice). A statement's
+//! version must be SemVer 2.0 (S3); its `id` must be non-empty printable ASCII, which is
+//! trivially NFC (errata O1); its `profile` is one of §1's (errata A30). An entry's certificate
+//! chain is empty: one that is not is refused here, until OKC validation exists (errata V1, A28).
+//! The cryptographic checks (the content digest, both signatures over [`Statement::bytes`] with
+//! the role's context string) belong to the verifier, which uses `origin-crypto`.
 //!
 //! ```text
 //! SignatureBlock = "ONBFSIG1" ‖ le32 version = 1 ‖ le32 entry_count (1–8) ‖ Entry*
 //! Entry          = le32 entry_size ‖ OCBOR-1 map with exactly keys 1–7
 //! ```
 
-use crate::header::MAX_SIGNATURE_BLOCK;
+use crate::header::{MAX_SIGNATURE_BLOCK, Profile};
 use crate::ocbor::{self, Cursor, Item, OcborError};
 
 /// The block's first eight bytes.
@@ -24,8 +24,6 @@ pub const MAGIC: [u8; 8] = *b"ONBFSIG1";
 pub const VERSION: u32 = 1;
 /// Most entries a block may hold.
 pub const MAX_ENTRIES: usize = 8;
-/// Most certificates a chain may hold (Appendix A).
-pub const MAX_CHAIN: u64 = 4;
 
 /// Who signed (S1): integer roles, 0 and unknown values rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +38,8 @@ pub enum Role {
     Kernel = 4,
     /// Origin's release signing key.
     Release = 5,
+    /// Origin's key for a program the boot loader verifies (errata EX2).
+    BootProgram = 6,
 }
 
 impl Role {
@@ -51,6 +51,7 @@ impl Role {
             3 => Self::DriverAttest,
             4 => Self::Kernel,
             5 => Self::Release,
+            6 => Self::BootProgram,
             _ => return None,
         })
     }
@@ -64,14 +65,15 @@ impl Role {
             Self::DriverAttest => b"origin/onbf/1/origin-driver-attest",
             Self::Kernel => b"origin/onbf/1/origin-kernel",
             Self::Release => b"origin/onbf/1/origin-release",
+            Self::BootProgram => b"origin/onbf/1/origin-boot-program",
         }
     }
 
-    /// The suite this role must use (§7.2): Origin's kernel and release keys use OSS-1R,
-    /// everyone else OSS-1.
+    /// The suite this role must use (§7.2; errata EX4): Origin's kernel, boot-program and
+    /// release keys use OSS-1R, everyone else OSS-1.
     pub const fn suite(self) -> Suite {
         match self {
-            Self::Kernel | Self::Release => Suite::Oss1R,
+            Self::Kernel | Self::Release | Self::BootProgram => Suite::Oss1R,
             Self::Publisher | Self::Notary | Self::DriverAttest => Suite::Oss1,
         }
     }
@@ -118,7 +120,7 @@ impl Suite {
 pub struct Statement<'a> {
     /// The exact encoded statement: what both signatures cover.
     pub bytes: &'a [u8],
-    /// Key 1: the profile; the verifier checks it against the header.
+    /// Key 1: the profile's ID, 1 to 8 (errata A30); the verifier checks it against the header.
     pub profile: u64,
     /// Key 2: the 64-byte content digest; the verifier checks it against the image.
     pub content_digest: &'a [u8],
@@ -141,11 +143,6 @@ pub struct Entry<'a> {
     pub suite: Suite,
     /// Key 3: SHA-256 of the signer's canonical public-key encoding, 32 bytes.
     pub key_id: &'a [u8],
-    /// Key 4: the encoded certificate array, leaf first, at most [`MAX_CHAIN`] long (parsed by
-    /// the chain verifier).
-    pub chain: &'a [u8],
-    /// Number of certificates in [`Self::chain`].
-    pub chain_len: u64,
     /// Key 5.
     pub statement: Statement<'a>,
     /// Key 6: 64 bytes.
@@ -189,6 +186,13 @@ pub enum SignatureError {
         entry: u8,
         /// The field.
         key: u64,
+    },
+    /// The entry carries a certificate chain. OKC validation does not exist yet, so no reader can
+    /// honour one: "not supported" (errata V1, A28). It is given for any array that holds
+    /// something, because nothing reads what that is.
+    ChainNotSupported {
+        /// The entry's index.
+        entry: u8,
     },
     /// The suite is not the one the role requires.
     RoleSuite {
@@ -359,18 +363,11 @@ fn parse_entry(body: &[u8], entry: u8) -> Result<Entry<'_>, SignatureError> {
         _ => return Err(field(3)),
     };
     expect_key(&mut c, 4, entry)?;
-    let chain_start = c.position();
-    let chain_len = match c.next_item() {
-        Ok(Item::Array(n)) if n <= MAX_CHAIN => n,
+    match c.next_item() {
+        Ok(Item::Array(0)) => {}
+        Ok(Item::Array(_)) => return Err(SignatureError::ChainNotSupported { entry }),
         _ => return Err(field(4)),
-    };
-    for _ in 0..chain_len {
-        match c.next_item() {
-            Ok(cert @ Item::Map(_)) => c.skip_contents(cert).map_err(|_| field(4))?,
-            _ => return Err(field(4)),
-        }
     }
-    let chain = body.get(chain_start..c.position()).ok_or(field(4))?;
     expect_key(&mut c, 5, entry)?;
     let statement = parse_statement(body, &mut c, entry)?;
     if statement.role != role {
@@ -390,8 +387,6 @@ fn parse_entry(body: &[u8], entry: u8) -> Result<Entry<'_>, SignatureError> {
         role,
         suite,
         key_id,
-        chain,
-        chain_len,
         statement,
         sig_ed25519,
         sig_mldsa,
@@ -425,6 +420,13 @@ fn parse_statement<'a>(
     }
     expect_key(c, 1, entry)?;
     let profile = uint(c, 1)?;
+    if u16::try_from(profile)
+        .ok()
+        .and_then(Profile::from_id)
+        .is_none()
+    {
+        return Err(field(1));
+    }
     expect_key(c, 2, entry)?;
     let content_digest = match c.next_item() {
         Ok(Item::Bytes(b)) if b.len() == 64 => b,

@@ -33,7 +33,13 @@
 | 3 | `cpu_features` | uint | EXE, LIB, KRN | Required features beyond the `x86-64-v3` baseline (K3). `0` means the baseline only. |
 | 4 | `cet` | map | EXE, LIB, KRN | CET settings (§6.1.3); sub-keys below. |
 | 5 | `entry` | uint | EXE, KRN | Entry point as an RVA. It must lie inside a SEGMENT that is readable and executable (RX). |
-| 6–23 | — | — | — | Reserved for fields shared by several profiles (for example EXE/LIB `abi`, `kind`, `stack`, `tls`, `deps`). |
+| 6 | `abi` | `[major, minor]`, each a u16 | EXE | The Origin userspace ABI version the image was built against (`user-abi`; errata EX3). |
+| 7 | `image_span` | uint | EXE | Bytes of address space the image takes, from RVA 0: not zero, a multiple of 4,096, at most 2,147,483,648. Every SEGMENT's `mem_offset + mem_size` is at most this (errata EX3). |
+| 8 | `stack` | map | EXE | The first thread's stack (errata EX3); sub-keys below. |
+| 9 | `tls` | — | — | Reserved by number and name. An EXE that holds it is refused as "not supported", until the first program with thread-local storage defines it (errata EX3). |
+| 10 | `deps` | — | — | Reserved and refused in the same way, until the first shared library (errata EX3). |
+| 11 | `capabilities` | — | — | Reserved and refused in the same way, until the first standalone program that declares any (errata EX3). |
+| 12–23 | — | — | — | Reserved for fields shared by several profiles. |
 | 24 | `boot_info_abi` | `[major, minor]` | KRN | The boot-info structure version the kernel expects. Its contents are defined by the M1 boot ADR. The loader refuses a major it does not provide. |
 | 25 | `dwarf_sections` | array of `[uint, text]` | SYM | One `[section_index, name]` pair per DWARF section (errata G1), in ascending section index; each name from the G1 list, at most once. |
 | 26–999 | — | — | — | Reserved for profile-specific fields. |
@@ -55,13 +61,25 @@
 | 0 | `shstk` | bool | Shadow stack. `true` by default for every native image (§6.1.3). |
 | 1 | `ibt` | bool | Indirect-branch tracking. Must be `false` until stable `rustc` can emit ENDBR64 (CLAUDE.md §14). |
 
+### `stack` (key 8) sub-keys
+
+Both are required. The rules for every nested map hold (errata EX6).
+
+| Key | Name | Type | Meaning |
+|---|---|---|---|
+| 0 | `reserve` | uint | Bytes of address space: not zero, a multiple of 4,096, at most 2,147,483,648. |
+| 1 | `commit` | uint | Bytes committed when the process is made: not zero, a multiple of 4,096, at most `reserve`. |
+
 ## Profile requirements
 
 | Profile | Required keys | Allowed optional keys |
 |---|---|---|
 | KRN | 0 `schema`, 1 `build_id`, 2 `toolchain`, 3 `cpu_features`, 4 `cet`, 5 `entry`, 24 `boot_info_abi` | keys ≥ 1000 |
 | SYM | 0 `schema`, 1 `build_id`, 25 `dwarf_sections` | 2 `toolchain`, keys ≥ 1000 |
-| EXE, LIB, APP, PKG, DRV, SYS | 0 `schema`; the rest is assigned when the profile is implemented | — |
+| EXE | 0 `schema`, 1 `build_id`, 2 `toolchain`, 3 `cpu_features`, 4 `cet`, 5 `entry`, 6 `abi`, 7 `image_span`, 8 `stack` | keys ≥ 1000 |
+| LIB, APP, PKG, DRV, SYS | 0 `schema`; the rest is assigned when the profile is implemented | — |
+
+Keys 1 to 5 have the same checks in EXE as in KRN (errata A2 to A5, EX5 and EX7).
 
 ## CPU feature registry (key 3)
 

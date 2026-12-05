@@ -102,10 +102,10 @@ pub const CALLS: [CallInfo; 21] = [
 /// the call numbers in it (§13). An `origin.core` generated from the same definition carries
 /// the same one, and the kernel is built only against that one (ADR-0011 L7).
 pub const RELEASE_FINGERPRINT: [u8; 32] = [
-    0x1b, 0xa0, 0xca, 0xc9, 0x12, 0x06, 0x51, 0x00,
-    0x67, 0xc3, 0xb3, 0x9e, 0xc2, 0xe2, 0xa4, 0x1e,
-    0xd7, 0xe5, 0x03, 0x7f, 0x40, 0x8f, 0x00, 0x10,
-    0x8a, 0x7c, 0x58, 0xea, 0x39, 0x33, 0x2c, 0x34,
+    0xff, 0x60, 0x79, 0x8e, 0x2d, 0x70, 0xa5, 0x24,
+    0xfc, 0x69, 0x20, 0xf7, 0xaa, 0xa0, 0xf2, 0x5d,
+    0x12, 0xfd, 0x10, 0x62, 0x3a, 0xb9, 0x3e, 0x2e,
+    0xf0, 0x14, 0xc9, 0xdb, 0x63, 0xee, 0x15, 0x4e,
 ];
 
 /// Where `origin.core` holds each call's one `syscall` instruction: its offset from the
@@ -1154,7 +1154,8 @@ pub trait Calls {
     /// D5).
     /// The mapping holds the object: closing a handle never unmaps, but for the display's
     /// (handle_close). access_denied: the object's handle lacks read, or write for a writable
-    /// mapping, or execute was asked.
+    /// mapping, or execute for one that executes; or execute was asked of anything but a sealed
+    /// image's listed pages.
     /// invalid_args: a malformed request, or a fixed address any page of which is mapped.
     /// limit: past the process's mappings, or its page tables are full, or eight places
     /// drawn at random in a row were all taken. not_supported: the kernel's random-number
@@ -1164,6 +1165,12 @@ pub trait Calls {
     /// and writable, in the caller's own process. invalid_args: a part of it, or without write.
     /// access_denied: into another process, or after the kernel took the display back. limit: it
     /// is mapped already.
+    /// A sealed image (since 0.9; ADR-0005 K5 and K6) is never mapped writable: access_denied. It is
+    /// mapped executable only if the Code Integrity Table lists the image and every page of the mapping
+    /// is in the run listed as its code: access_denied. Each page is compared with its hash the first
+    /// time it is touched. A page that is not what its hash says is not mapped, and the thread that
+    /// touched it ends with an integrity fault; so does a thread whose system call was to read from it,
+    /// after the call has failed and given back what it held.
     fn memory_map(&self, process: rt::HandleArg, object: rt::HandleArg, request: rt::UserRef<MapRequest>, address: rt::UserRef<u64>) -> Result<(), MemoryMapError>;
     /// Removes one whole mapping (ADR-0005 P7, C7, D3). When it returns, no processor reaches its
     /// pages through this process. invalid_args: address and length are not exactly one
@@ -1176,7 +1183,7 @@ pub trait Calls {
     fn memory_unmap(&self, process: rt::HandleArg, address: u64, length: u64) -> Result<(), MemoryUnmapError>;
     /// Reduces what one whole mapping allows (ADR-0005 P7, C7, D3). When it returns, no processor
     /// uses the old access. access_denied: the new access is not within the old one, or the mapping
-    /// is the display's, which stays as it was made.
+    /// is the display's, which stays as it was made. So execute can be taken away and never given.
     /// invalid_args, should_wait and timed_out as for memory_unmap.
     fn memory_protect(&self, process: rt::HandleArg, address: u64, length: u64, access: MapAccess) -> Result<(), MemoryProtectError>;
     /// Creates a port, charged to the caller's quota of ports, and returns a handle to it with

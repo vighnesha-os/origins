@@ -263,6 +263,10 @@ jobs:
       - name: Build QEMU
         run: bash .github/ci/install-qemu.sh
       - run: cargo --locked xtask boot-matrix
+      - name: The boots of a program file the loader must not take
+        env:
+          ORIGIN_BOOT_TEST_ONLY: program
+        run: cargo --locked xtask boot-test
       # A failed boot's evidence (TASKS item 165): its serial log, the last screen boot-test read,
       # the QEMU command line and the line it failed on, under target/xtask/failed-boots, one
       # directory a boot. Only when a step failed: a job whose boots all pass uploads nothing. The

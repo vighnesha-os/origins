@@ -410,6 +410,16 @@ fn read_listing(path: &Path) -> Result<corelib::Listing> {
     corelib::Listing::parse(&list).map_err(|e| format!("onbf-pack: {}: {e}", path.display()))
 }
 
+/// Builds the carried programs, if they are not built, and returns the first one's linker output
+/// with the exports of the `origin.core` it was linked against: for the image of a program on the
+/// boot medium (TASKS item 245).
+pub(crate) fn first_linked() -> Result<(Vec<u8>, corelib::Listing)> {
+    let exports = generate(None)?.exports();
+    programs(None)?;
+    let first = PROGRAMS.first().ok_or("the kernel carries no program")?;
+    Ok((read_file(&linked(None, first))?, read_listing(&exports)?))
+}
+
 /// Writes `files`, a description of `name` that begins with `first_line`, into `out`, and
 /// removes what an earlier description left that this one does not have: what
 /// `onbf_pack::carried::update` says, from the files it owns read here (S4-1's review, finding

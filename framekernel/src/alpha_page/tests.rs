@@ -10,12 +10,27 @@ const LAST: &str = include_str!("last.txt");
 const LAST_KVM: &str = include_str!("last-kvm.txt");
 const LAST_REPORT: &str = include_str!("last-report.txt");
 
-/// `page` as the document shows it, with the number that grows with the kernel.
+/// The count of checks that the documents and this file's texts were written at.
+const WRITTEN_AT: usize = 84;
+
+/// `page` as the document shows it, with the number that grows with the kernel. "83 of 84" keeps the 1 that did not
+/// pass, whatever the count, and is read first: "83 of 84 checks" holds "84 checks" too (TASKS item 253, a correction).
 fn shown(page: &str) -> String {
     let total = Proof::ALL.len();
-    page.replace("84 checks", &format!("{total} checks"))
-        .replace("83 of 84", &format!("{} of {total}", total - 1))
-        .replace("82 of 84", &format!("{} of {total}", total - 2))
+    let of = format!(" of {WRITTEN_AT}");
+    let mut shown = String::new();
+    let mut rest = page;
+    while let Some(at) = rest.find(&of) {
+        let before = rest[..at].trim_end_matches(|c: char| c.is_ascii_digit());
+        let passed: usize = rest[before.len()..at]
+            .parse()
+            .expect("a number before \"of\"");
+        shown += before;
+        shown += &format!("{} of {total}", total - (WRITTEN_AT - passed));
+        rest = &rest[at + of.len()..];
+    }
+    shown += rest;
+    shown.replace(&format!("{WRITTEN_AT} checks"), &format!("{total} checks"))
 }
 
 /// QEMU's software processor, as the kernel knows it at the end.
@@ -641,10 +656,7 @@ fn the_record_has_the_last_pages_result() {
             "81 of 84 checks passed. 1 FAILED, 2 did not run. Please report it.",
         ),
     ] {
-        let result = shown(result).replace(
-            "81 of 84",
-            &format!("{} of {}", Proof::ALL.len() - 3, Proof::ALL.len()),
-        );
+        let result = shown(result);
         assert_eq!(results(tally, found, known), [result.clone(), result]);
     }
 }

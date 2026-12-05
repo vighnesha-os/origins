@@ -11,7 +11,8 @@
 //!   recomputed);
 //! - every bit of each image's manifest flipped, resealed;
 //! - signature blocks attached to each unsigned image, valid and with one rule broken;
-//! - every bit of each bare manifest and signature block flipped, and each byte deleted.
+//! - every bit of each bare manifest and signature block flipped, and each byte deleted;
+//! - the same bare manifests, as they are, read as every other profile's.
 //!
 //! Resealing uses the second side's SHA-2 and Merkle tree. If they were wrong, every resealed
 //! input would disagree, which control C-b shows.
@@ -22,6 +23,7 @@ use onbf_second::merkle;
 use onbf_second::sha2::sha256;
 
 use crate::Input;
+use crate::program;
 
 /// How much of the sweep to run: `Fast` in `cargo xtask check`, `Full` in CI (contract Q8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,20 +83,20 @@ pub fn reseal(f: &mut [u8]) {
 // ---------------------------------------------------------------------------------------------
 // Images from the second side's writer, of every profile, and the readings they probe.
 
-fn pattern(n: usize, seed: u8) -> Vec<u8> {
+pub(crate) fn pattern(n: usize, seed: u8) -> Vec<u8> {
     (0..n)
         .map(|i| (i as u8).wrapping_mul(37).wrapping_add(seed))
         .collect()
 }
 
-fn schema(extra: &[(u64, cbor::Enc)]) -> Vec<u8> {
+pub(crate) fn schema(extra: &[(u64, cbor::Enc)]) -> Vec<u8> {
     let mut pairs = vec![(0, cbor::uint(1))];
     pairs.extend_from_slice(extra);
     pairs.sort_by_key(|p| p.0);
     cbor::map(&pairs).0
 }
 
-fn toolchain(keys: usize) -> cbor::Enc {
+pub(crate) fn toolchain(keys: usize) -> cbor::Enc {
     let all = [
         (0, cbor::text("rustc 1.100.0")),
         (1, cbor::text("db20806588c9eeb7c02f2367d9b85a522d8e44a0")),
@@ -134,7 +136,7 @@ fn krn_manifest_abi(
     .0
 }
 
-fn words(w: &[u64]) -> Vec<u8> {
+pub(crate) fn words(w: &[u64]) -> Vec<u8> {
     w.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
@@ -287,14 +289,27 @@ pub fn made() -> Vec<Input> {
         ("a24-relocs-unaligned", vec![8196]),
         ("a24-relocs-last-bit", vec![8192, 1 | 1 << 63]),
         ("a24-relocs-far", vec![8192, 8192 + 8 + 63 * 8]),
+        ("a24-relocs-back", vec![8192 + 800, 8192]),
+        ("a24-relocs-twice", vec![8192, 8192]),
+        ("relocs-bitmap-first", vec![3]),
     ] {
         let mut p = k.clone();
         p[3] = Part::plain(kind::RELOCS, words(&w));
         img(name, "image", profile::KRN, &p);
     }
 
-    // EXE and LIB.
-    let exe = vec![
+    // LIB. The EXEs are `program`'s.
+    let lib = vec![
+        Part::plain(kind::MANIFEST, schema(&[(1000, cbor::text("extension"))])),
+        Part::segment(flag::READ, pattern(100, 20), 0, 4096),
+        Part::segment(flag::READ | flag::EXECUTE, pattern(9000, 21), 4096, 12288),
+        Part::plain(kind::EXPORTS, pattern(64, 22)),
+        Part::plain(kind::IMPORTS, pattern(8, 23)),
+    ];
+    img("lib", "image", profile::LIB, &lib);
+    // The other kinds a LIB may hold, and the permission sets `lib` does not have. Until errata
+    // EX3 an EXE held these, with STRINGS and RESOURCES, which `app` has.
+    let more = vec![
         Part::plain(kind::MANIFEST, schema(&[])),
         Part::segment(flag::READ | flag::EXECUTE, pattern(6000, 10), 0, 8192),
         Part::segment(
@@ -309,21 +324,8 @@ pub fn made() -> Vec<Input> {
         Part::plain(kind::TLS, pattern(16, 14)),
         Part::plain(kind::UNWIND, pattern(64, 15)),
         Part::plain(kind::DEBUG_LINK, pattern(40, 16)),
-        Part::plain(kind::STRINGS, pattern(20, 17)),
-        Part::plain(kind::RESOURCES, pattern(30, 18)),
     ];
-    img("exe", "image", profile::EXE, &exe);
-    let mut a1 = exe.clone();
-    a1[0] = Part::plain(kind::MANIFEST, schema(&[(1, cbor::bytes(&[0; 32]))]));
-    img("a1-exe-build-id", "image", profile::EXE, &a1);
-    let lib = vec![
-        Part::plain(kind::MANIFEST, schema(&[(1000, cbor::text("extension"))])),
-        Part::segment(flag::READ, pattern(100, 20), 0, 4096),
-        Part::segment(flag::READ | flag::EXECUTE, pattern(9000, 21), 4096, 12288),
-        Part::plain(kind::EXPORTS, pattern(64, 22)),
-        Part::plain(kind::IMPORTS, pattern(8, 23)),
-    ];
-    img("lib", "image", profile::LIB, &lib);
+    img("lib-more-kinds", "image", profile::LIB, &more);
     let mut a1 = lib.clone();
     a1[0] = Part::plain(
         kind::MANIFEST,
@@ -519,6 +521,12 @@ pub fn made() -> Vec<Input> {
         "sigblock",
         build::sig_block(&[cbor::map(&entry)]),
     ));
+    out.push(bare(
+        "ex2-block-boot-program",
+        "sigblock",
+        build::sig_block(&[entry_bytes(profile::EXE, &[0; 64], boot_program)]),
+    ));
+    out.extend(program::probes().into_iter().map(|p| p.0));
     // Merkle trees of every shape up to two levels (G3), as VERDICT.md §7's "content n".
     for n in [
         0,
@@ -591,8 +599,16 @@ fn entry_for(p: u16, digest: &[u8; 64]) -> EntrySpec {
 
 type EntryEdit = fn(&mut EntrySpec, &mut Vec<(u64, cbor::Enc)>, &mut Vec<(u64, cbor::Enc)>);
 
+/// Errata EX2's role, with the suite EX4 gives it. A parser takes it with every profile but KRN
+/// (B6): which role an image must have is its verifier's to say.
+fn boot_program(e: &mut EntrySpec, _: &mut Vec<(u64, cbor::Enc)>, _: &mut Vec<(u64, cbor::Enc)>) {
+    e.role = 6;
+    e.suite = 2;
+    e.sig_mldsa = vec![0x22; 4627];
+}
+
 /// Each variant edits the entry's fields, its statement's pairs and its own pairs.
-const SIGNED: [(&str, EntryEdit); 25] = [
+const SIGNED: [(&str, EntryEdit); 29] = [
     ("valid", |_, _, _| {}),
     ("role-release", |e, _, _| {
         e.role = 5;
@@ -600,6 +616,20 @@ const SIGNED: [(&str, EntryEdit); 25] = [
         e.sig_mldsa = vec![0x22; 4627];
     }),
     ("role-zero", |e, _, _| e.role = 0),
+    ("ex2-boot-program", boot_program),
+    ("ex4-boot-program-suite-1", |e, _, _| {
+        e.role = 6;
+        e.suite = 1;
+        e.sig_mldsa = vec![0x22; 3309];
+    }),
+    ("ex2-boot-program-statement-role-5", |e, s, p| {
+        boot_program(e, s, p);
+        s[5].1 = cbor::uint(5);
+    }),
+    ("ex2-role-7", |e, s, p| {
+        boot_program(e, s, p);
+        e.role = 7;
+    }),
     // Reading A17 alone: the other suite, with that suite's signature length, so B4's length rule
     // passes and only the role-to-suite rule can refuse it (the review's R164-3).
     ("a17-suite-wrong-for-role", |e, _, _| {
@@ -1074,12 +1104,15 @@ pub fn each(corpus: &[Input], level: Level, out: &mut dyn FnMut(&Input)) {
                     flips(base, &mut *out, false);
                 }
             }
-            "manifest-6" if base.source == "seed" => {
+            own if base.source == "seed" && own == "manifest-6"
+                || base.name == program::MANIFEST =>
+            {
                 for p in 1..=8 {
-                    if p != 6 {
+                    let mode = format!("manifest-{p}");
+                    if mode != own {
                         out(&input(
                             format!("{}+as-profile:{p}", base.name),
-                            &format!("manifest-{p}"),
+                            &mode,
                             base.bytes.clone(),
                         ));
                     }

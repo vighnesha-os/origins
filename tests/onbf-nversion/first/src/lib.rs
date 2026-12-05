@@ -2,8 +2,8 @@
 //!
 //! [`render`] writes what the first implementation makes of an input, in the text that
 //! `tests/onbf-nversion/VERDICT.md` defines. The first implementation is `onbf-format`, with
-//! `onbf-merkle`, `onbf-verify` and `origin-crypto`, and the loader's placement of a KRN image's
-//! relocations (`origin-boot-uefi`, host build).
+//! `onbf-merkle`, `onbf-verify` and `origin-crypto`, and for a KRN image's relocations the loader's
+//! placement of them (`origin-boot-uefi`, host build). An EXE's are read by `onbf-format` itself.
 //!
 //! Each stage line comes only from the first implementation's own calls. This crate adds no
 //! check and drops none. What it computes itself is the text, the SHA-256 and SHA-512 digests a
@@ -33,10 +33,10 @@ use core::fmt::Write as _;
 
 use onbf_format::signature::{Entry, SignatureBlock};
 use onbf_format::{
-    Compression, Image, Integrity, Kind, KrnManifest, NO_MERKLE, ParseOptions, Profile, Section,
-    ocbor,
+    Compression, ExeManifest, Image, Integrity, Kind, KrnManifest, NO_MERKLE, ParseOptions,
+    Profile, Section, Toolchain, ocbor, read_relocs,
 };
-use onbf_verify::{KrnBlockError, verify_krn_block};
+use onbf_verify::{BlockError, verify_krn_block};
 use origin_boot_uefi::place;
 use origin_crypto::{Sha256, Sha512};
 
@@ -294,9 +294,9 @@ fn structure_ok(image: &Image<'_>) -> Outcome {
     Outcome::Ok(fields, details)
 }
 
-/// `sigblock` (VERDICT §4.3): the block's structure and encodings. In an image mode, a KRN
-/// image's block must also hold exactly one entry, in the kernel role, with no chain (V1, V2):
-/// the first implementation's block verifier makes those checks before it looks for a trusted
+/// `sigblock` (VERDICT §4.3): the block's structure and encodings, no chain in any entry among them
+/// (V1). In an image mode, a KRN image's block must also hold exactly one entry, in the kernel role
+/// (V2): the first implementation's block verifier makes those checks before it looks for a trusted
 /// key, so with no trusted key at all, reaching that lookup means they passed.
 fn sigblock_stage(block: &[u8], image: Option<&Image<'_>>) -> Outcome {
     let Ok(parsed) = SignatureBlock::parse(block) else {
@@ -306,7 +306,7 @@ fn sigblock_stage(block: &[u8], image: Option<&Image<'_>>) -> Outcome {
         && image.header().profile == Profile::Krn
     {
         match verify_krn_block(block, &[], &image.header().content_digest) {
-            Ok(_) | Err(KrnBlockError::UntrustedKey) => {}
+            Ok(_) | Err(BlockError::UntrustedKey) => {}
             Err(_) => return Outcome::Refused,
         }
     }
@@ -390,54 +390,114 @@ fn ocbor_stage(bytes: &[u8]) -> Outcome {
 }
 
 /// `manifest` (VERDICT §4.7): the schema, then, in an image mode, the cross-checks. The first
-/// implementation reads the KRN schema only (case U2 covers the others).
+/// implementation reads the schemas of EXE and KRN (case U2 covers the others).
 fn manifest_stage(bytes: &[u8], profile: u16, image: Option<&Image<'_>>) -> Outcome {
-    if profile != Profile::Krn as u16 {
-        return Outcome::Unimplemented;
-    }
-    let Ok(m) = KrnManifest::decode(bytes) else {
-        return Outcome::Refused;
+    const EXE: u16 = Profile::Exe as u16;
+    const KRN: u16 = Profile::Krn as u16;
+    let line = match profile {
+        EXE => exe_manifest(bytes, image),
+        KRN => krn_manifest(bytes, image),
+        _ => return Outcome::Unimplemented,
     };
-    if let Some(image) = image
-        && m.check_against(image).is_err()
-    {
-        return Outcome::Refused;
+    match line {
+        Some(fields) => Outcome::Ok(fields, Vec::new()),
+        None => Outcome::Refused,
     }
-    let t = &m.toolchain;
-    Outcome::Ok(
-        format!(
-            " schema=1 build_id={} rustc={} rustc_commit={} llvm={} flags_digest={} cpu_features={} shstk={} ibt={} entry={} boot_info_abi={},{}",
-            hex(&m.build_id),
-            hex(t.rustc.as_bytes()),
-            hex(t.rustc_commit.as_bytes()),
-            hex(t.llvm.as_bytes()),
-            hex(&t.flags_digest),
+}
+
+/// An EXE manifest's fields, or `None` when a check fails: the schema's, and for an image X1, X2
+/// and X4.
+fn exe_manifest(bytes: &[u8], image: Option<&Image<'_>>) -> Option<String> {
+    let m = ExeManifest::decode(bytes).ok()?;
+    if let Some(image) = image {
+        m.check_against(image).ok()?;
+        m.check_build_id(image, |contents| {
+            let mut h = Sha256::new();
+            for content in contents {
+                h.update(content);
+            }
+            h.finalize()
+        })
+        .ok()?;
+    }
+    Some(format!(
+        "{} abi={},{} image_span={} stack_reserve={} stack_commit={}",
+        shared_fields(
+            &m.build_id,
+            &m.toolchain,
             m.cpu_features.0,
-            u8::from(m.cet.shstk),
-            u8::from(m.cet.ibt),
-            m.entry,
-            m.boot_info_abi.0,
-            m.boot_info_abi.1
+            (m.cet.shstk, m.cet.ibt),
+            m.entry
         ),
-        Vec::new(),
+        m.abi.0,
+        m.abi.1,
+        m.image_span,
+        m.stack.reserve,
+        m.stack.commit
+    ))
+}
+
+/// A KRN manifest's fields, or `None` when a check fails.
+fn krn_manifest(bytes: &[u8], image: Option<&Image<'_>>) -> Option<String> {
+    let m = KrnManifest::decode(bytes).ok()?;
+    if let Some(image) = image {
+        m.check_against(image).ok()?;
+    }
+    Some(format!(
+        "{} boot_info_abi={},{}",
+        shared_fields(
+            &m.build_id,
+            &m.toolchain,
+            m.cpu_features.0,
+            (m.cet.shstk, m.cet.ibt),
+            m.entry
+        ),
+        m.boot_info_abi.0,
+        m.boot_info_abi.1
+    ))
+}
+
+/// The fields that EXE's and KRN's lines share, with the leading space.
+fn shared_fields(
+    build_id: &[u8; 32],
+    t: &Toolchain<'_>,
+    cpu_features: u64,
+    (shstk, ibt): (bool, bool),
+    entry: u64,
+) -> String {
+    format!(
+        " schema=1 build_id={} rustc={} rustc_commit={} llvm={} flags_digest={} cpu_features={cpu_features} shstk={} ibt={} entry={entry}",
+        hex(build_id),
+        hex(t.rustc.as_bytes()),
+        hex(t.rustc_commit.as_bytes()),
+        hex(t.llvm.as_bytes()),
+        hex(&t.flags_digest),
+        u8::from(shstk),
+        u8::from(ibt)
     )
 }
 
-/// `relocs` (VERDICT §4.8). The first implementation's only reader of RELOCS is the loader's
-/// placement of a KRN image (case U3 covers EXE and LIB, and a KRN image over the cap).
+/// `relocs` (VERDICT §4.8). The first implementation reads an EXE's RELOCS with `onbf-format`,
+/// against the section table alone, so whatever the image spans. A KRN image's it reads only where
+/// the loader places the image (case U3 covers LIB, and a KRN image over the cap).
 fn relocs_stage(image: &Image<'_>) -> Outcome {
-    let mut relocs = image
+    let relocs: Vec<Section<'_>> = image
         .sections()
         .filter(|s| s.entry.kind() == Kind::Relocs)
-        .peekable();
-    if relocs.peek().is_none() {
+        .collect();
+    if relocs.is_empty() {
         return Outcome::None;
     }
-    if relocs.any(|s| s.entry.compression != Compression::None) {
+    if relocs
+        .iter()
+        .any(|s| s.entry.compression != Compression::None)
+    {
         return Outcome::Unchecked;
     }
-    if image.header().profile != Profile::Krn {
-        return Outcome::Unimplemented;
+    match image.header().profile {
+        Profile::Exe => return exe_relocs(image, &relocs),
+        Profile::Krn => {}
+        _ => return Outcome::Unimplemented,
     }
     // A KRN image with no SEGMENT has no span, and the placement refuses it.
     let span = place::span(image).ok();
@@ -475,6 +535,23 @@ fn relocs_stage(image: &Image<'_>) -> Outcome {
         }
         slots = slots.saturating_add(times);
     }
+    relocs_ok(slots, hash)
+}
+
+/// An EXE's RELOCS, word by word. Its slots come in ascending order, as the line has them.
+fn exe_relocs(image: &Image<'_>, relocs: &[Section<'_>]) -> Outcome {
+    let mut slots = 0u64;
+    let mut hash = Sha256::new();
+    for section in relocs {
+        match read_relocs(image, section, |slot| hash.update(&slot.to_le_bytes())) {
+            Ok(count) => slots = slots.saturating_add(count),
+            Err(_) => return Outcome::Refused,
+        }
+    }
+    relocs_ok(slots, hash)
+}
+
+fn relocs_ok(slots: u64, hash: Sha256) -> Outcome {
     Outcome::Ok(
         format!(" slots={slots} slots_sha256={}", hex(&hash.finalize())),
         Vec::new(),

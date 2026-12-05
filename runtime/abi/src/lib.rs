@@ -185,6 +185,9 @@ pub mod rights {
     /// The rights of a handle to the display (Amendment 12): it can be mapped, and neither
     /// duplicated nor sent.
     pub const DISPLAY: u32 = MAP;
+    /// The rights of a handle to a sealed image (amendment K5): it is read and executed through a
+    /// mapping, never written, and neither duplicated nor sent.
+    pub const SEALED_IMAGE: u32 = READ | MAP | EXECUTE;
     /// The rights of a new event (amendments C6 and F6).
     pub const EVENT: u32 = WAIT | SIGNAL | DUPLICATE | TRANSFER;
     /// The rights of a new port (amendments C6 and F6): no `WAIT`, since a port raises no
@@ -569,6 +572,10 @@ pub mod start {
         /// The display, lent to this process (owner item 454): a memory object, with the `map` right
         /// alone. A process that was not lent the display has no such entry.
         pub const DISPLAY: u32 = 6;
+        /// The image of a program that the boot loader verified (amendment K5): a memory object, with
+        /// the rights [`SEALED_IMAGE`](crate::rights::SEALED_IMAGE). A process that was not given one
+        /// has no such entry.
+        pub const IMAGE: u32 = 7;
     }
 
     /// One handle the record names.
@@ -1055,6 +1062,16 @@ mod tests {
         assert_eq!(map_access::ALL, 0b111);
         assert_eq!(map_flags::ALL, 0b1);
         assert!(PAGE_SIZE.is_power_of_two());
+    }
+
+    #[test]
+    fn a_sealed_image_is_neither_written_nor_passed_on() {
+        let never = rights::WRITE | rights::DUPLICATE | rights::TRANSFER | rights::MANAGE;
+        assert_eq!(rights::SEALED_IMAGE & never, 0);
+        assert_eq!(
+            rights::SEALED_IMAGE,
+            rights::READ | rights::MAP | rights::EXECUTE
+        );
     }
 
     #[test]

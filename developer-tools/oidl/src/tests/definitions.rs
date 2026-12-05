@@ -694,7 +694,7 @@ fn no_kernel_call_returns_a_new_process_or_thread() {
             }
         }
     }
-    // The definition the threat model's row cites: its twenty-one calls at `user-abi` 0.8.
+    // The definition the threat model's row cites: its twenty-one calls at `user-abi` 0.9.
     assert_eq!(methods, 21);
-    assert_eq!((kernel.version.major, kernel.version.minor), (0, 8));
+    assert_eq!((kernel.version.major, kernel.version.minor), (0, 9));
 }

@@ -41,14 +41,15 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use crate::handles::Need;
-use crate::usercopy::UserAccess;
+use crate::sealed::{self, PAGE_FAULT, Served, Touch};
+use crate::usercopy::{UserAccess, UserRange};
 use core::sync::atomic::{AtomicU64, Ordering};
 use origin_abi::{Error, Handle};
 use origin_frame::display::PixelOrder;
 use origin_frame::nospec;
 use origin_frame::once::SetOnce;
 use origin_frame::sync::ports::{Kind, Packet};
-use origin_frame::trap::SyscallOutcome;
+use origin_frame::trap::{SyscallOutcome, UserFault};
 use origin_syscalls::oidl_rt as rt;
 use origin_syscalls::origin_kernel::kernel::server;
 use origin_syscalls::origin_kernel::types as oidl;
@@ -87,6 +88,9 @@ pub(crate) fn run(call: u64, args: [u64; 6], rip: u64) -> SyscallOutcome {
     }
     cpu::enable_interrupts();
     let outcome = match server::dispatch(&*caller, call, args) {
+        // Only a call that failed can have found a damaged page: one that could not read what it was
+        // given fails.
+        server::Outcome::Status(status) if status < 0 => after_failure(&caller, status),
         server::Outcome::Status(status) => SyscallOutcome::Status(status),
         server::Outcome::ThreadExit => SyscallOutcome::ThreadExit,
     };
@@ -124,25 +128,49 @@ fn refused(caller: &UserContext, number: u64, address: u64) -> SyscallOutcome {
     SyscallOutcome::ThreadExit
 }
 
-/// A user fault ended the calling thread. Called with interrupts off, on a stack the fault
-/// has left to this thread alone; the exception stacks (`stack_fixed` is true) take no
-/// further interrupts.
-pub(crate) fn user_fault(vector: u64, error: u64, address: u64, stack_fixed: bool) {
+/// What a call that failed with `status` comes to: that status, or the calling thread's end if the
+/// call was to read a page that is not what its hash says ([`copy_in`]; ADR-0005 K6). The call has
+/// returned by now, so nothing it held is left behind.
+fn after_failure(caller: &UserContext, status: i64) -> SyscallOutcome {
+    let Some(&damaged) = caller.damaged.get() else {
+        return SyscallOutcome::Status(status);
+    };
+    caller
+        .process
+        .thread_ended(&caller.thread, Ending::Damaged(damaged));
+    SyscallOutcome::ThreadExit
+}
+
+/// A fault in user mode: the first touch of a page of a sealed image, after which the program goes on,
+/// or the calling thread's end. Called with interrupts off, on a stack the fault has left to this
+/// thread alone; the exception stacks (`stack_fixed` is true) take no further interrupts.
+pub(crate) fn user_fault(vector: u64, error: u64, address: u64, stack_fixed: bool) -> UserFault {
     let Some(caller) = sched::current_user() else {
-        return;
+        return UserFault::ThreadExit;
     };
     if !stack_fixed {
         cpu::enable_interrupts();
     }
-    caller.process.thread_ended(
-        &caller.thread,
-        Ending::Faulted {
-            vector,
-            error,
-            address,
-        },
-    );
+    let mut ending = Ending::Faulted {
+        vector,
+        error,
+        address,
+    };
+    if vector == PAGE_FAULT
+        && let Some(touch) = Touch::of(error)
+    {
+        match sealed::serve(&caller.space, address, touch) {
+            Served::Again => {
+                cpu::disable_interrupts();
+                return UserFault::Resume;
+            }
+            Served::NotOurs => {}
+            Served::Damaged(damaged) => ending = Ending::Damaged(damaged),
+        }
+    }
+    caller.process.thread_ended(&caller.thread, ending);
     cpu::disable_interrupts();
+    UserFault::ThreadExit
 }
 
 /// How often a call's implementation produced a status its definition does not declare.
@@ -391,8 +419,29 @@ fn checked(p: &UserContext, addr: u64, len: u64, access: UserAccess) -> Result<(
     p.space.check_user(addr, len, access)
 }
 
-/// Fills `dst` from the caller's memory at `src`.
+/// Fills `dst` from the caller's memory at `src`: the one way a call reads it. It may be in pages of a
+/// sealed image that nothing has touched yet, a program's constants for one, and then they are entered
+/// first. So no caller holds a lock, and interrupts are on. Every caller returns what this returns as its
+/// call's failure: [`run`] looks for a damaged page only when a call has failed.
 fn copy_in(p: &UserContext, dst: &mut [u8], src: u64) -> Result<(), Error> {
+    match p.space.copy_in(dst, src) {
+        Err(Error::Fault) => copy_in_untouched(p, dst, src),
+        copied => copied,
+    }
+}
+
+/// [`copy_in`] after the caller's memory was not all there: enters what of it lies in a sealed image,
+/// page by page, and copies again. A page that is not what its hash says ends the calling thread, and
+/// not from here: the call fails and gives back what it holds, and [`run`] ends the thread on its way
+/// out ([`after_failure`]).
+#[cold]
+fn copy_in_untouched(p: &UserContext, dst: &mut [u8], src: u64) -> Result<(), Error> {
+    for page in UserRange::new(src, dst.len() as u64)?.pages() {
+        if let Served::Damaged(damaged) = sealed::serve(&p.space, page, Touch::Read) {
+            let _ = p.damaged.set(damaged);
+            return Err(Error::Fault);
+        }
+    }
     p.space.copy_in(dst, src)
 }
 

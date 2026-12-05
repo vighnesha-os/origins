@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Document | `tests/onbf-nversion/READINGS.md` |
-| Date | 2026-11-28; the owner's decisions applied on 2026-11-30 (TASKS item 191) |
+| Date | 2026-11-28; the owner's decisions applied on 2026-11-30 (TASKS item 191); A33 to A36 added on 2026-12-03 (TASKS item 241) |
 | Applies to | `docs/spec/ONBF.md` v1.0 (design), with `ONBF-errata.md`, `ONBF-manifest-keys.md` and `ONBF-signature-encoding.md` |
 | Written by | The session that wrote `onbf-second`, from those four documents alone |
-| Status | Decided. `ONBF-errata.md`'s table "Decided readings from the two parsers' comparison" holds A1–A13, A21, A22, A24, A25 and A27–A32, decided by the owner on 2026-11-28 (decision items 385 to 407). A14–A20, A23 and A26 were not put to the owner: the errata record each as already settled, by the clause they name. |
+| Status | Decided. `ONBF-errata.md`'s table "Decided readings from the two parsers' comparison" holds A1–A13, A21, A22, A24, A25 and A27–A32, decided by the owner on 2026-11-28 (decision items 385 to 407). A14–A20, A23 and A26 were not put to the owner: the errata record each as already settled, by the clause they name. Errata EX4 to EX6 decide A33 to A35 (owner item 452), and EX7 records A36, which K1 settles. |
 
 Each entry below is a place where the specification leaves room for more than one reading. ONBF-R6 says a file has exactly one valid reading, so each needs one.
 
@@ -21,6 +21,8 @@ Every decision is the reading applied here, except four, which TASKS item 191 ap
 - A32: `boot_info_abi`'s parts limited to a u16, not any unsigned integer.
 
 A31 and A32 came from the coordinating session's review of the production code, not from this side.
+
+A33 to A36 were found in errata EX2 and EX3 before either side was built for them, so no comparison showed them. The first three went to the owner as item 452, with a recommendation each, and each decision is the reading applied.
 
 | # | Clause | Where the specification leaves room | The reading applied | VERDICT rule |
 |---|---|---|---|---|
@@ -56,3 +58,7 @@ A31 and A32 came from the coordinating session's review of the production code, 
 | A30 | Signature encodings, S3 key 1: `profile`, "uint, the §1 profile ID; must equal the header's profile" | Whether a statement's profile that is not one of §1's IDs, 1–8, is refused where the block is parsed, or only where the block is bound to its image, by S3's equality with the header's profile. In the bare `sigblock` mode there is no header, so only the first can refuse it. The comparison shows the two placed apart (D164-12): the first implementation refuses such a value only where it binds a block to its image, by that equality, and never in a bare block. | At parse: the `sigblock` stage refuses a profile outside 1–8, in every mode (B5-profile). | B5 |
 | A31 | The signature encodings' "Follows" row (K1–K4) | Whether keys ≥ 1000 in an entry or a statement are skipped as extensions. Found by the coordinating session's review of the production code, not by this side. The comparison showed the first implementation refusing them (D164-6). | Skipped, by the registry's policy. **Decided otherwise (item 406):** strict in v1, so an entry or statement holding a key outside its listed keys is refused, 1000 and above included. TASKS item 191 applies it. | B3, B5 |
 | A32 | Key 24 `boot_info_abi` | The range of `major` and `minor`. Found by the coordinating session's review of the production code, not by this side. | Any unsigned integer. **Decided (item 407):** each is a u16, 0 to 65,535, and a larger value is refused. TASKS item 191 applies it. | §4.7, schema |
+| A33 | Errata EX2; S2, "a role must use its required suite"; §7.2 | Which suite `origin-boot-program` (role 6) requires. EX2 gives the role its number and its ML-DSA context, and no suite. §7.2 gives OSS-1R to "Origin root, kernel and release keys", and does not name this key. | Suite 2, OSS-1R. An entry of role 6 with another suite is refused. **Decided so (errata EX4, item 452).** EX4 also has the boot loader refuse a trust-store entry of role 6 with another suite, which no parser reads. | B4 |
+| A34 | Errata A5, "Where EXE and LIB images are checked is decided with their loader (M6)"; EX3, key 1 | Whether a reader checks an EXE's `build_id` against its SEGMENTs, as it does a KRN's. EX3 requires the key and does not say. | Checked, as a KRN's is, by a reader that reads every SEGMENT. Both parsers do. **Decided so (errata EX5, item 452).** | X1 |
+| A35 | Key registry, "The same rules apply to nested maps: `toolchain` and `cet`"; EX3, key 8 `stack` | Whether the rules for nested maps hold for `stack`, a map the registry did not have. | They do: an unknown key below 1000 is refused, and keys ≥ 1000 are skipped. **Decided so (errata EX6, item 452),** for every nested map whose own text does not say otherwise. | §4.7, schema |
+| A36 | Errata A2, A3 and R4; EX3, keys 2 and 4 | Whether the checks on `toolchain` and `cet` hold in an EXE. A2 and R4 name KRN, and A2 also SYM; A3 names no profile. EX3 requires both keys and does not repeat the checks. | They hold: all four sub-keys of `toolchain`, with R4's text, and both of `cet`, with `ibt` false. K1 settles it: "A key number means the same field in every profile". **Errata EX7 records it so,** with nothing new decided. | §4.7, schema |

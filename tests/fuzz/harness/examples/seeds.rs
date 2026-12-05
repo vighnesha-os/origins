@@ -14,7 +14,7 @@
 
 use arbitrary::Unstructured;
 use onbf_format::signature::SignatureBlock;
-use onbf_format::{Image, KrnManifest, ParseOptions};
+use onbf_format::{ExeManifest, Image, KrnManifest, ParseOptions};
 use origin_aml::{Config, DefinitionBlock, IntegerWidth, Interpreter, Limits};
 use origin_boot_uefi::{kernel, trust::STORE};
 use origin_fuzz_harness::aml::{FuzzHost, RAW_PREFIX};
@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 
 /// Seeds per target.
 const PER_TARGET: usize = 8;
+/// EXE images per target that has them, beside its other seeds (TASKS item 238).
+const EXE_PER_TARGET: usize = 4;
 /// The largest seed, in bytes.
 const LARGEST: usize = 48 * 1024;
 /// Generator starts tried per target.
@@ -62,6 +64,25 @@ impl Seeds {
     }
 }
 
+/// Whether `bytes` is an EXE image that its readers accept, with relocations.
+fn exe_reads(bytes: &[u8]) -> bool {
+    let Ok(image) = Image::parse(bytes, DEVELOPER) else {
+        return false;
+    };
+    let manifest = image.manifest().is_some_and(|m| {
+        ExeManifest::decode(m.stored).is_ok_and(|m| m.check_against(&image).is_ok())
+    });
+    let relocs = image
+        .sections()
+        .any(|s| onbf_format::read_relocs(&image, &s, |_| {}).is_ok());
+    manifest && relocs
+}
+
+/// Whether `bytes` is in the EXE profile, by the header alone.
+fn is_exe(bytes: &[u8]) -> bool {
+    bytes.get(12..14) == Some(&onbf::EXE.to_le_bytes()[..])
+}
+
 fn aml_loads(aml: &[u8], answers: &[u8]) -> bool {
     let config = Config {
         limits: Limits::BOOT_PROOF,
@@ -93,12 +114,21 @@ fn main() {
     let mut sig_built = Seeds::new(&root, "signature_built");
     let mut aml_raw = Seeds::new(&root, "aml");
     let mut aml_built = Seeds::new(&root, "aml_built");
+    let mut exes = 0;
 
     for seed in 0..TRIES {
         let data = fixed_bytes(seed, 8192);
         let mut u = Unstructured::new(&data);
         if let Ok(bytes) = onbf::image(&mut u) {
-            if Image::parse(&bytes, DEVELOPER).is_ok() {
+            if is_exe(&bytes) {
+                if exes < EXE_PER_TARGET && bytes.len() <= LARGEST && exe_reads(&bytes) {
+                    for (dir, seed) in [(&image.dir, &bytes), (&image_built.dir, &data)] {
+                        std::fs::write(dir.join(format!("exe-{exes:02}")), seed)
+                            .expect("a seed can be written");
+                    }
+                    exes += 1;
+                }
+            } else if Image::parse(&bytes, DEVELOPER).is_ok() {
                 image.keep(&bytes);
             }
             if kernel::verify(&bytes, true, STORE).is_ok() {
@@ -170,6 +200,7 @@ fn main() {
         dir65.display(),
         mldsa::vectors().signatures.len()
     );
+    println!("{exes} EXE images beside each of the first two");
     for s in [
         &image,
         &image_built,

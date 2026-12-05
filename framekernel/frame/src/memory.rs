@@ -84,21 +84,22 @@ pub fn stats() -> Option<(HeapStats, u64)> {
 }
 
 /// Returns the loader's and the firmware's boot-time memory (`LoaderReclaimable`) to the
-/// frame allocator. Returns the frames added and the free frames after, or `None` before
-/// [`init`].
-///
+/// frame allocator, except the ranges of `keep` (`(base, pages)`), which are never handed out.
+/// Returns the frames added and the free frames after, or `None` before [`init`].
 ///
 /// # Safety
 ///
-/// Only once nothing there is in use: after the kernel's own page tables replaced the
-/// firmware's, and after every enabled processor has left firmware code (INIT).
-pub unsafe fn reclaim_loader_memory() -> Option<(u64, u64)> {
+/// Only once nothing there is in use but what `keep` names: after the kernel's own page tables
+/// replaced the firmware's, and after every enabled processor has left firmware code (INIT).
+pub(crate) unsafe fn reclaim_loader_memory(
+    keep: impl Iterator<Item = (u64, u64)>,
+) -> Option<(u64, u64)> {
     without_interrupts(|| {
         let mut guard = MEMORY.lock();
         let m = guard.as_mut()?;
         let added = m
             .frames
-            .reclaim(origin_boot_info::RegionKind::LoaderReclaimable);
+            .reclaim_except(origin_boot_info::RegionKind::LoaderReclaimable, keep);
         Some((added, m.frames.free_frames()))
     })
 }
@@ -173,6 +174,17 @@ pub fn claim_frame(phys: PhysAddr) -> Option<OwnedFrame> {
             .is_some_and(|m| m.frames.claim(phys.raw()))
     })
     .then_some(OwnedFrame { phys })
+}
+
+/// Whether the `pages` frames at `base` are kept for what the boot loader left in them: no call
+/// hands one out, for as long as the machine runs.
+pub fn is_run_kept(base: PhysAddr, pages: u64) -> bool {
+    without_interrupts(|| {
+        MEMORY
+            .lock()
+            .as_ref()
+            .is_some_and(|m| m.frames.keeps(base.raw(), pages))
+    })
 }
 
 /// Whether the frame at `phys` is free right now.

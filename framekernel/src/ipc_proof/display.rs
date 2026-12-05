@@ -53,21 +53,19 @@ use origin_abi::{
     Error, Handle, OK, display_info, map_access, pixel_format, rights, syscall as sys,
 };
 use origin_frame::display::{DisplayMemory, PixelOrder};
-use origin_frame::objref::ObjectRef;
-use origin_frame::proof_programs;
 
 use super::memory_objects::{
     FIXED, OBJECT_1, PLENTY, Program, READ, READ_WRITE, create_object, faulting_read, limits,
     map_object, map_pages, object_pages, out, protect_mapping, request_at, unmap_mapping,
 };
+use super::ready::{CLOCKS, FETCH, PRESENT, Ready, WRITE, clock, kernel_channel, pseudo, tell};
 use super::{
-    Arg, CODE, Imm, LIMITS, MSG, STACK, Script, Step, Want, await_end, close, copy32, create, dup,
-    h, readable, reported_u64, slot_addr, step, value_at, write_slot,
+    Arg, Imm, MSG, Script, Step, Want, await_end, close, copy32, create, dup, h, readable,
+    reported_u64, slot_addr, step, value_at, write_slot,
 };
 use crate::console::{Console, LENDING};
 use crate::cpu::{self, CpuIndex};
 use crate::display::{self, NotLent};
-use crate::handles::Need;
 use crate::ipc::{self, Object};
 use crate::lending::{Refused, State};
 use crate::mapping::PAGE;
@@ -76,6 +74,11 @@ use crate::{memory, sched};
 
 #[cfg(origin_panic_boot)]
 pub(crate) mod unreached;
+
+/// Where a holder's mapping of a display of `pages` pages is.
+const fn all_of(pages: u64) -> Range<u64> {
+    AT..AT + pages * PAGE
+}
 
 /// Where a holder maps the display, and where a second mapping of it would go: a gigabyte each,
 /// clear of everything else a proof's program has.
@@ -116,8 +119,7 @@ const OWN: u64 = 4;
 /// An object of the program's own.
 const OBJECT: u64 = 6;
 
-/// Where a program keeps the clock's values, its count of frames and a word to write.
-const CLOCKS: u64 = 4;
+/// Where a program keeps its count of frames and a word to write.
 const FRAMES: u64 = 20;
 const WORD: u64 = 21;
 /// What that word is.
@@ -131,17 +133,6 @@ const PSEUDO_OR32: u64 = -10i64 as u64;
 const PSEUDO_FILL32: u64 = -11i64 as u64;
 const PSEUDO_DRAW: u64 = -12i64 as u64;
 const PSEUDO_JUMP: u64 = -13i64 as u64;
-
-/// A step of the interpreter's own, reporting as `want` says.
-const fn pseudo(number: u64, args: [u64; 4], want: Want) -> Step {
-    let [a, b, c, d] = args;
-    Step {
-        name: "",
-        number,
-        args: [Imm(a), Imm(b), Imm(c), Imm(d), Imm(0), Imm(0)],
-        want,
-    }
-}
 
 /// The most words of the display that are read back at a time: each read is one over the bus, at a
 /// microsecond or more on real hardware (an assumption; ADR-0021 measured writes alone), and a large screen
@@ -187,11 +178,6 @@ const fn draw(words: u64, value: u32) -> Step {
 /// Jumps into the mapping.
 const fn jump() -> Step {
     pseudo(PSEUDO_JUMP, [AT, 0, 0, 0], Want::Nothing)
-}
-
-/// Reads the clock into the proof's `k`th place for it.
-fn clock(k: u64) -> Step {
-    step("", sys::CLOCK_READ, &[Imm(out(CLOCKS + k))], OK)
 }
 
 /// A program, its scratch memory holding the requests for a display of `pages` pages. It may have
@@ -260,105 +246,6 @@ fn described(p: &mut Program, memory: &DisplayMemory) {
             .call(value_at("", INFO + at as u64, u64::from(word)));
     }
 }
-
-/// A process with its script, not started.
-struct Ready {
-    process: ObjectRef<Process>,
-    steps: Vec<Step>,
-}
-
-impl Ready {
-    fn new(program: Program) -> Option<Self> {
-        let (process, steps) = program.finish()?;
-        Some(Self { process, steps })
-    }
-
-    /// Starts it on `cpu`. It may run anywhere after that.
-    fn start(&self, cpu: CpuIndex) -> Option<()> {
-        Process::start_thread(
-            &self.process,
-            cpu,
-            CODE,
-            STACK + PAGE,
-            proof_programs::SCRIPT,
-        )
-        .ok()
-        .map(drop)
-    }
-
-    /// Every call returned, and every report was, what its script says.
-    fn right(&self) -> bool {
-        self.first_wrong().is_none()
-    }
-
-    /// The first of the script's reports that is not what it must be, or is missing: which it is,
-    /// and what came.
-    fn first_wrong(&self) -> Option<(usize, Option<u64>)> {
-        let reports = self.process.reports();
-        let wanted = self
-            .steps
-            .iter()
-            .filter(|s| !matches!(s.want, Want::Nothing));
-        let mut count = 0;
-        for (at, s) in wanted.enumerate() {
-            let got = reports.get(at).copied();
-            let right = got.is_some_and(|got| match s.want {
-                Want::Status(want) => got == want as u64,
-                // A clock's value is reported as two words the script cannot know.
-                Want::Value(want) => got == want || s.reports_a_clock(),
-                Want::Nothing => true,
-            });
-            if !right {
-                return Some((at, got));
-            }
-            count = at + 1;
-        }
-        (reports.len() > count).then(|| (count, reports.get(count).copied()))
-    }
-
-    /// Says which report was wrong, if one was: the line after it only says that one was.
-    fn explain(&self, com1: &mut Console, who: &str) {
-        if let Some((at, got)) = self.first_wrong() {
-            let _ = writeln!(
-                com1,
-                "origin-kernel: display: the {who} holder's report {at} is not what its script says: {got:x?}{}",
-                verdict(false)
-            );
-        }
-    }
-
-    /// Its last thread ended on a page fault in the mapping, with the bits `error` in its error
-    /// code and none of `clear`.
-    fn faulted(&self, pages: u64, error: u64, clear: u64) -> bool {
-        matches!(
-            self.process.ending(),
-            Some(Ending::Faulted { vector: 14, error: got, address })
-                if (AT..AT + pages * PAGE).contains(&address)
-                    && got & error == error
-                    && got & clear == 0
-        )
-    }
-
-    /// `TERMINATED` is raised, within `seconds`: everything it held is back where it was.
-    fn gone(&self, tsc_hz: u64, seconds: u64) -> bool {
-        let raised = || self.process.termination().raised();
-        sched::yield_until(raised, tsc_hz, seconds);
-        raised()
-    }
-}
-
-impl Step {
-    /// Whether it reports half of a clock's value.
-    fn reports_a_clock(&self) -> bool {
-        matches!(self.args.first(), Some(&Imm(at)) if (out(CLOCKS)..out(CLOCKS + 8)).contains(&at))
-    }
-}
-
-/// Page-fault error code bits (Intel SDM Vol. 3A, 4.7): the page was present, a write, an
-/// instruction fetch.
-const PRESENT: u64 = 1 << 0;
-const WRITE: u64 = 1 << 1;
-const FETCH: u64 = 1 << 4;
 
 /// Each line ends `: display failed` unless all of it holds.
 fn verdict(ok: bool) -> &'static str {
@@ -471,34 +358,6 @@ fn first_script(p: &mut Program, memory: &DisplayMemory) -> usize {
     clocks
 }
 
-/// A channel from the kernel to `ready`, whose end goes into its `slot`: the process that
-/// holds the kernel's end, never started, and that end's handle.
-fn kernel_channel(ready: &Ready, slot: u64) -> Option<(Process, Handle)> {
-    let holder = Process::proof(LIMITS, (CODE, CODE + PAGE), 0)?;
-    let (ours, theirs) = ipc::create_channel(&holder.account).ok()?;
-    let theirs = ready
-        .process
-        .grant(Object::Channel(theirs), rights::CHANNEL)
-        .ok()?;
-    let ours = holder.grant(Object::Channel(ours), rights::CHANNEL).ok()?;
-    write_slot(&ready.process, slot, theirs).then_some((holder, ours))
-}
-
-/// Sends a message from the kernel's end `go` of a [`kernel_channel`], which `kernel` holds.
-fn tell(kernel: &Process, go: Handle) -> bool {
-    ipc::channel_write(
-        &kernel.handles,
-        &kernel.account,
-        kernel.identity(),
-        go,
-        Need::NOTHING,
-        alloc::vec![0; 4],
-        &[],
-        Need::NOTHING,
-    )
-    .is_ok()
-}
-
 /// Lends the display to `ready` and puts the handle in its slot [`DISPLAY`]: the handle, and the
 /// microseconds it took.
 fn lend(com1: &Console, ready: &Ready, tsc_hz: u64) -> Result<(Handle, u64), NotLent> {
@@ -587,12 +446,12 @@ fn first(
     let told = told && tell(&kernel_again, go_again);
     let _ = await_end(&ready.process, tsc_hz, 10);
     let script = told && ready.right();
-    let faulted = ready.faulted(pages, 0, PRESENT | WRITE | FETCH);
+    let faulted = ready.faulted(&all_of(pages), 0, PRESENT | WRITE | FETCH);
     let closed = none && faulted && with_the_console();
     let _ = ready.gone(tsc_hz, 10);
 
     if told {
-        ready.explain(com1, "first");
+        ready.explain(com1, "display", "first");
     }
     let held = lent && still && script && mapped && all_of_it && uncharged;
     let _ = writeln!(
@@ -657,9 +516,9 @@ fn second(
     ready.start(cpu)?;
     let gone = ready.gone(tsc_hz, PATIENCE);
     let cleared = ready.right();
-    let fetch = ready.faulted(memory.pages(), PRESENT | FETCH, WRITE);
+    let fetch = ready.faulted(&all_of(memory.pages()), PRESENT | FETCH, WRITE);
     let back = gone && with_the_console();
-    ready.explain(com1, "second");
+    ready.explain(com1, "display", "second");
     let _ = writeln!(
         com1,
         "origin-kernel: display: a second holder read zero, nothing of the first's: {cleared}; it jumped into its mapping and the fetch faulted: {fetch}; it ended with the display mapped, and the console had the screen by its TERMINATED: {back}{}",
@@ -704,7 +563,7 @@ fn instead(com1: &mut Console, memory: &DisplayMemory, cpu: CpuIndex, tsc_hz: u6
     let ended = ready.gone(tsc_hz, 10) && ready.process.ending() == Some(Ending::Exited(0));
     let stays = ended && ready.right();
     let back = with_the_console();
-    ready.explain(com1, "unmapping");
+    ready.explain(com1, "display", "unmapping");
     let _ = writeln!(
         com1,
         "origin-kernel: display: a holder unmapped it, mapped an object of its own in its place and closed its handle: the object stayed: {stays}; the console had the screen: {back}{}",
@@ -756,7 +615,7 @@ fn stale(com1: &mut Console, memory: &DisplayMemory, cpu: CpuIndex, tsc_hz: u64)
     // failed, and the display goes back with everything else it has.
     next.process.abandon();
     let back = with_the_console();
-    ready.explain(com1, "waiting");
+    ready.explain(com1, "display", "waiting");
     let _ = writeln!(
         com1,
         "origin-kernel: display: the kernel took it from a holder that waited, with no page of it left mapped: {none}; and lent it to another: the first one's handle mapped nothing, still described it and was closed: {nothing}; the second kept the display: {kept}; it was abandoned before it ran, and the console had the screen: {back}{}",
@@ -833,9 +692,9 @@ fn third(
     sched::yield_until(with_the_console, tsc_hz, 10);
     let with_console = with_the_console();
     let _ = await_end(&ready.process, tsc_hz, 10);
-    let stopped = ready.faulted(memory.pages(), WRITE, PRESENT | FETCH) && ready.right();
+    let stopped = ready.faulted(&all_of(memory.pages()), WRITE, PRESENT | FETCH) && ready.right();
     let gone = ready.gone(tsc_hz, 10);
-    ready.explain(com1, "third");
+    ready.explain(com1, "display", "third");
     let nobody = !display::recall();
     let ok = drawing && recalled && with_console && stopped && gone && nobody;
     let _ = writeln!(

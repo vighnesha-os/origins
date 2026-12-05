@@ -219,6 +219,50 @@ fn krn_manifest_with(build_id: &[u8; 32], entry: u64, extra: &[(u64, cbor::Enc)]
     cbor::map(&pairs).0
 }
 
+/// Keys 0 to 8 of an EXE's manifest (errata EX3), each with a value that [`exe_parts`] accepts.
+fn exe_pairs(build_id: &[u8; 32], entry: u64) -> Vec<(u64, cbor::Enc)> {
+    vec![
+        (0, cbor::uint(1)),
+        (1, cbor::bytes(build_id)),
+        (2, toolchain()),
+        (3, cbor::uint(5)),
+        (
+            4,
+            cbor::map(&[(0, cbor::boolean(true)), (1, cbor::boolean(false))]),
+        ),
+        (5, cbor::uint(entry)),
+        (6, cbor::array(&[cbor::uint(0), cbor::uint(3)])),
+        (7, cbor::uint(12288)),
+        (8, stack(65536, 8192)),
+    ]
+}
+
+fn stack(reserve: u64, commit: u64) -> cbor::Enc {
+    cbor::map(&[(0, cbor::uint(reserve)), (1, cbor::uint(commit))])
+}
+
+/// `pairs` with `key`'s value set, or the pair added, in key order.
+fn with(mut pairs: Vec<(u64, cbor::Enc)>, key: u64, value: cbor::Enc) -> Vec<(u64, cbor::Enc)> {
+    pairs.retain(|p| p.0 != key);
+    pairs.push((key, value));
+    pairs.sort_by_key(|p| p.0);
+    pairs
+}
+
+/// An EXE's sections: 0 MANIFEST, 1 SEGMENT RX, 2 SEGMENT RW, 3 RELOCS, and the builder's 4 MERKLE.
+/// The segments and the relocations are those of [`krn_parts_with`]: they end at 12,288.
+fn exe_parts(edit: &dyn Fn(Vec<(u64, cbor::Enc)>) -> Vec<(u64, cbor::Enc)>) -> Vec<Part> {
+    let mut parts = krn_parts_with(&[]);
+    let build_id = sha256(&[&parts[1].stored, &parts[2].stored]);
+    let pairs = edit(exe_pairs(&build_id, 16));
+    parts[0] = Part::plain(kind::MANIFEST, cbor::map(&pairs).0);
+    parts
+}
+
+fn exe_with(edit: &dyn Fn(Vec<(u64, cbor::Enc)>) -> Vec<(u64, cbor::Enc)>) -> Vec<u8> {
+    build::image(profile::EXE, &exe_parts(edit), None)
+}
+
 /// The relocation words of the slots 8192, 8200 and 8320: an address, then one bitmap.
 fn relocs() -> Vec<u8> {
     let bitmap: u64 = 1 | (1 << 1) | (1 << 16);
@@ -303,7 +347,7 @@ fn every_verdict_ends_with_its_result() {
     for (input, mode) in [
         (&krn()[..], "image"),
         (&[][..], "merkle"),
-        (&[0xa1, 0x00, 0x01][..], "manifest-1"),
+        (&[0xa1, 0x00, 0x01][..], "manifest-2"),
     ] {
         assert!(render(input, mode).ends_with("\nresult accepted\nend\n"));
     }
@@ -485,6 +529,49 @@ fn e1_kinds_and_profiles() {
     set32(&mut f, entry_at(3), kind::DWARF);
     reseal(&mut f);
     assert_refused(&f, "image", "structure", "E1");
+}
+
+/// Errata EX3: an EXE holds MANIFEST, SEGMENT, RELOCS and MERKLE only. The six kinds whose bytes are
+/// not defined are refused as "not supported", EXPORTS too, and any other kind as before.
+#[test]
+fn e1_an_exe_holds_four_kinds_of_section() {
+    assert_ok(&exe_with(&|p| p), "image");
+    let held = |k: u32, p: u16| {
+        let mut parts = exe_parts(&|p| p);
+        parts.push(Part::plain(k, pattern(40, 5)));
+        let v = render(&build::image(p, &parts, None), "image");
+        line(&v, "structure").to_owned()
+    };
+    for k in [
+        kind::STRINGS,
+        kind::RESOURCES,
+        kind::IMPORTS,
+        kind::EXPORTS,
+        kind::TLS,
+        kind::UNWIND,
+        kind::DEBUG_LINK,
+    ] {
+        assert_eq!(
+            held(k, profile::EXE),
+            "structure refused # E1-not-supported"
+        );
+    }
+    for k in [
+        kind::IMAGE_FS,
+        kind::PAYLOAD,
+        kind::FIRMWARE,
+        kind::DWARF,
+        0x99,
+    ] {
+        assert_eq!(held(k, profile::EXE), "structure refused # E1");
+    }
+    // EX3 is EXE's alone: the same kinds stay LIB's and KRN's.
+    for k in [kind::IMPORTS, kind::TLS, kind::UNWIND, kind::DEBUG_LINK] {
+        assert!(held(k, profile::LIB).starts_with("structure ok "));
+    }
+    for k in [kind::UNWIND, kind::DEBUG_LINK] {
+        assert!(held(k, profile::KRN).starts_with("structure ok "));
+    }
 }
 
 #[test]
@@ -694,7 +781,11 @@ fn t2_segments() {
         "structure",
         "T2-count",
     );
-    assert_ok(&build::image(profile::EXE, &parts[..17], None), "image");
+    assert_ok(&build::image(profile::LIB, &parts[..17], None), "image");
+    // Sixteen are within an EXE's count too: this manifest is refused, and nothing before it.
+    let v = render(&build::image(profile::EXE, &parts[..17], None), "image");
+    assert_eq!(line(&v, "ocbor"), "ocbor ok");
+    assert_eq!(line(&v, "manifest"), "manifest refused # M");
     // EXE and LIB hold at least one SEGMENT (§6.1).
     for p in [profile::EXE, profile::LIB] {
         assert_refused(
@@ -864,8 +955,8 @@ fn merkle_mode() {
 
 #[test]
 fn b_rules_in_an_image() {
-    let cases: [(&str, &dyn Fn(&mut EntrySpec)); 12] = [
-        ("B4", &|e| e.role = 6),
+    let cases: [(&str, &dyn Fn(&mut EntrySpec)); 13] = [
+        ("B4", &|e| e.role = 7),
         ("B4", &|e| e.suite = 1),
         ("B4", &|e| e.sig_mldsa = vec![2; 3309]),
         ("B4", &|e| e.sig_ed25519 = vec![1; 63]),
@@ -879,6 +970,9 @@ fn b_rules_in_an_image() {
         // V2: a KRN block's one entry is origin-kernel's.
         ("B6", &|e| {
             e.role = 5;
+        }),
+        ("B6", &|e| {
+            e.role = 6;
         }),
     ];
     for (rule, edit) in cases {
@@ -900,6 +994,58 @@ fn b_rules_in_an_image() {
         let v = ok.to_owned();
         assert_ok(&signed_krn_with(&move |e| e.version = v.clone()), "image");
     }
+}
+
+/// Errata EX2 and EX4: role 6, `origin-boot-program`, is a role of suite 2. No stage ties it to a
+/// profile, and none ties an EXE to it: KRN alone is tied to a role (V2), above.
+#[test]
+fn b4_role_6_is_the_boot_program_s() {
+    let signed = |p: u16, parts: &[Part], edit: &dyn Fn(&mut EntrySpec)| {
+        let sign = |d: &[u8; 64]| {
+            let mut e = kernel_entry(d);
+            e.role = 6;
+            e.profile = u64::from(p);
+            edit(&mut e);
+            build::sig_block(&[e.encode()])
+        };
+        build::image(p, parts, Some(&sign))
+    };
+    let exe = exe_parts(&|p| p);
+    let v = assert_ok(&signed(profile::EXE, &exe, &|_| {}), "image");
+    assert!(line(&v, "entry").starts_with("entry 0 role=6 suite=2 key_id="));
+    // Its suite is 2 alone (EX4), whatever the length of the signature says.
+    let suite_1 = |e: &mut EntrySpec| e.suite = 1;
+    let whole_suite_1 = |e: &mut EntrySpec| {
+        e.suite = 1;
+        e.sig_mldsa = vec![2; 3309];
+    };
+    let short = |e: &mut EntrySpec| e.sig_mldsa = vec![2; 3309];
+    let edits: [&dyn Fn(&mut EntrySpec); 3] = [&suite_1, &whole_suite_1, &short];
+    for edit in edits {
+        assert_refused(&signed(profile::EXE, &exe, edit), "image", "sigblock", "B4");
+    }
+    // There is no role 7, and none of 0.
+    for role in [0, 7, 255, u64::MAX] {
+        let f = signed(profile::EXE, &exe, &move |e| e.role = role);
+        assert_refused(&f, "image", "sigblock", "B4");
+    }
+    // An EXE may hold any role's entry, and role 6 may stand in any profile but KRN.
+    for role in 1..=5 {
+        let f = signed(profile::EXE, &exe, &move |e| {
+            e.role = role;
+            if role <= 3 {
+                e.suite = 1;
+                e.sig_mldsa = vec![2; 3309];
+            }
+        });
+        assert_ok(&f, "image");
+    }
+    let mut lib = exe.clone();
+    lib[0] = Part::plain(kind::MANIFEST, cbor::map(&[(0, cbor::uint(1))]).0);
+    assert_ok(&signed(profile::LIB, &lib, &|_| {}), "image");
+    // A statement of another role than its entry's is refused (B5).
+    let b = standalone_block(&|p| p[0].1 = cbor::uint(6));
+    assert_refused(&b, "sigblock", "sigblock", "B5");
 }
 
 fn standalone_statement(profile: u64) -> cbor::Enc {
@@ -1250,22 +1396,384 @@ fn sym_images() {
     }
 }
 
+/// Errata EX3 and EX7: an EXE's manifest, keys 0 to 8.
 #[test]
-fn a1_exe_and_lib_have_only_the_schema() {
+fn a_valid_program_image_is_accepted_whole() {
+    let v = assert_ok(&exe_with(&|p| p), "image");
+    assert!(
+        line(&v, "structure")
+            .starts_with("structure ok minor=0 profile=1 sections=5 sig_offset=0 sig_size=0 ")
+    );
+    let m = line(&v, "manifest");
+    assert!(m.starts_with("manifest ok schema=1 build_id="), "{m}");
+    assert!(
+        m.ends_with(
+            " cpu_features=5 shstk=1 ibt=0 entry=16 abi=0,3 image_span=12288 stack_reserve=65536 stack_commit=8192"
+        ),
+        "{m}"
+    );
+    // The fields and their order are VERDICT.md §4.7's.
+    let names: Vec<&str> = m
+        .split(' ')
+        .filter_map(|f| f.split_once('=').map(|(name, _)| name))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "schema",
+            "build_id",
+            "rustc",
+            "rustc_commit",
+            "llvm",
+            "flags_digest",
+            "cpu_features",
+            "shstk",
+            "ibt",
+            "entry",
+            "abi",
+            "image_span",
+            "stack_reserve",
+            "stack_commit"
+        ]
+    );
+    assert!(line(&v, "relocs").starts_with("relocs ok slots=3 slots_sha256="));
+}
+
+fn exe_manifest(key: u64, value: cbor::Enc) -> Vec<u8> {
+    cbor::map(&with(exe_pairs(&[4; 32], 0), key, value)).0
+}
+
+/// Errata EX3: keys 0 to 8 are required, and no other key below 1000 is allowed. The three reserved
+/// ones are refused as "not supported", apart from the unknown ones.
+#[test]
+fn ex3_an_exe_s_keys() {
+    assert_ok(&cbor::map(&exe_pairs(&[4; 32], 0)).0, "manifest-1");
+    for missing in 0..=8 {
+        let mut pairs = exe_pairs(&[4; 32], 0);
+        pairs.retain(|p| p.0 != missing);
+        assert_refused(&cbor::map(&pairs).0, "manifest-1", "manifest", "M");
+    }
+    for reserved in [9, 10, 11] {
+        let m = exe_manifest(reserved, cbor::map(&[]));
+        assert_refused(&m, "manifest-1", "manifest", "M-not-supported");
+    }
+    for unknown in [12, 23, 24, 25, 26, 999] {
+        let m = exe_manifest(unknown, cbor::map(&[]));
+        assert_refused(&m, "manifest-1", "manifest", "M");
+    }
+    // KRN's keys are not EXE's: `boot_info_abi` in its own shape is refused too.
+    let m = exe_manifest(24, cbor::array(&[cbor::uint(0), cbor::uint(8)]));
+    assert_refused(&m, "manifest-1", "manifest", "M");
+    let extended = exe_manifest(1000, cbor::map(&[(5, cbor::uint(1))]));
+    assert_eq!(
+        render(&extended, "manifest-1"),
+        render(&cbor::map(&exe_pairs(&[4; 32], 0)).0, "manifest-1")
+    );
+    assert_refused(&cbor::uint(1).0, "manifest-1", "manifest", "M");
+}
+
+/// Errata EX7: keys 1 to 5 are checked as KRN's are.
+#[test]
+fn ex7_an_exe_s_first_keys_are_checked_as_a_kernel_s() {
+    let toolchain_of = |commit: &str, rustc: &str| {
+        cbor::map(&[
+            (0, cbor::text(rustc)),
+            (1, cbor::text(commit)),
+            (2, cbor::text("LLVM")),
+            (3, cbor::bytes(&[0; 32])),
+        ])
+    };
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    assert_ok(
+        &exe_manifest(2, toolchain_of(commit, "rustc")),
+        "manifest-1",
+    );
+    let refused: [(u64, cbor::Enc); 13] = [
+        (0, cbor::uint(2)),
+        (0, cbor::text("1")),
+        (1, cbor::bytes(&[0; 31])),
+        (1, cbor::uint(1)),
+        (2, cbor::map(&[])),
+        (2, toolchain_of(commit, "")),
+        (
+            2,
+            toolchain_of("0123456789ABCDEF0123456789abcdef01234567", "rustc"),
+        ),
+        (3, cbor::uint(1 << 6)),
+        (3, cbor::boolean(true)),
+        (
+            4,
+            cbor::map(&[(0, cbor::boolean(true)), (1, cbor::boolean(true))]),
+        ),
+        (4, cbor::map(&[(0, cbor::boolean(true))])),
+        (5, cbor::bytes(&[0; 8])),
+        (5, cbor::boolean(false)),
+    ];
+    for (key, value) in refused {
+        assert_refused(&exe_manifest(key, value), "manifest-1", "manifest", "M");
+    }
+    // `toolchain`'s texts and digest, one at a time.
+    for (rustc, commit, llvm, digest, ok) in [
+        ("rustc", commit, "LLVM", 32, true),
+        ("rustc\u{7f}", commit, "LLVM", 32, false),
+        ("rustc", &commit[1..], "LLVM", 32, false),
+        ("rustc", &format!("{commit}0"), "LLVM", 32, false),
+        ("rustc", commit, "", 32, false),
+        ("rustc", commit, "LL\u{1f}VM", 32, false),
+        ("rustc", commit, "LLVM", 31, false),
+        ("rustc", commit, "LLVM", 33, false),
+    ] {
+        let t = cbor::map(&[
+            (0, cbor::text(rustc)),
+            (1, cbor::text(commit)),
+            (2, cbor::text(llvm)),
+            (3, cbor::bytes(&vec![0; digest])),
+        ]);
+        let v = render(&exe_manifest(2, t), "manifest-1");
+        assert_eq!(line(&v, "manifest").starts_with("manifest ok "), ok, "{v}");
+    }
+}
+
+/// Errata EX6: in each nested map an unknown key below 1000 is refused, and one from 1000 up is
+/// skipped.
+#[test]
+fn ex6_the_nested_maps_of_an_exe() {
+    let two = |a: cbor::Enc, b: cbor::Enc| vec![(0, a), (1, b)];
+    let (yes, no) = (cbor::boolean(true), cbor::boolean(false));
+    let mut tools = two(
+        cbor::text("rustc"),
+        cbor::text("0123456789abcdef0123456789abcdef01234567"),
+    );
+    tools.extend([(2, cbor::text("LLVM")), (3, cbor::bytes(&[0; 32]))]);
+    let sizes = two(cbor::uint(8192), cbor::uint(4096));
+    for (key, map) in [(2, tools), (4, two(yes, no)), (8, sizes)] {
+        for (unknown, ok) in [(4, false), (999, false), (1000, true), (70_000, true)] {
+            let m = exe_manifest(key, cbor::map(&with(map.clone(), unknown, cbor::uint(1))));
+            let v = render(&m, "manifest-1");
+            assert_eq!(line(&v, "manifest").starts_with("manifest ok "), ok, "{v}");
+        }
+    }
+}
+
+/// Errata EX3: `abi`, `image_span` and `stack`, each shape and each bound.
+#[test]
+fn ex3_abi_image_span_and_stack() {
+    const SPAN: u64 = 1 << 31;
+    let pair = |a: u64, b: u64| cbor::array(&[cbor::uint(a), cbor::uint(b)]);
+    let with_keys = |items: &[(u64, cbor::Enc)]| cbor::map(items);
+    let accepted: [(u64, cbor::Enc, &str); 8] = [
+        (6, pair(65_535, 65_535), " abi=65535,65535 "),
+        (6, pair(0, 0), " abi=0,0 "),
+        (7, cbor::uint(4096), " image_span=4096 "),
+        (7, cbor::uint(SPAN), " image_span=2147483648 "),
+        (
+            8,
+            stack(4096, 4096),
+            " stack_reserve=4096 stack_commit=4096",
+        ),
+        (
+            8,
+            stack(SPAN, SPAN),
+            " stack_reserve=2147483648 stack_commit=2147483648",
+        ),
+        (
+            8,
+            stack(SPAN, 4096),
+            " stack_reserve=2147483648 stack_commit=4096",
+        ),
+        // Errata EX6: a key from 1000 up in `stack` is skipped.
+        (
+            8,
+            with_keys(&[
+                (0, cbor::uint(8192)),
+                (1, cbor::uint(4096)),
+                (1000, cbor::text("later")),
+            ]),
+            " stack_reserve=8192 stack_commit=4096",
+        ),
+    ];
+    for (key, value, shown) in accepted {
+        let v = assert_ok(&exe_manifest(key, value), "manifest-1");
+        let m = format!("{} ", line(&v, "manifest"));
+        assert!(m.contains(shown.trim_end()), "{m}");
+    }
+    let refused: Vec<(u64, cbor::Enc)> = vec![
+        (6, cbor::array(&[])),
+        (6, cbor::array(&[cbor::uint(0)])),
+        (
+            6,
+            cbor::array(&[cbor::uint(0), cbor::uint(8), cbor::uint(1)]),
+        ),
+        (6, pair(65_536, 0)),
+        (6, pair(0, 65_536)),
+        (6, pair(u64::MAX, 0)),
+        (6, cbor::array(&[cbor::text("0"), cbor::uint(0)])),
+        (6, cbor::array(&[cbor::uint(0), cbor::boolean(true)])),
+        (6, cbor::uint(0)),
+        (7, cbor::uint(0)),
+        (7, cbor::uint(4095)),
+        (7, cbor::uint(4097)),
+        (7, cbor::uint(12288 + 8)),
+        (7, cbor::uint(SPAN + 4096)),
+        (7, cbor::uint(u64::MAX - 4095)),
+        (7, cbor::bytes(&[0; 8])),
+        (8, stack(0, 0)),
+        (8, stack(4096, 0)),
+        (8, stack(0, 4096)),
+        (8, stack(4096, 8192)),
+        (8, stack(65_537, 4096)),
+        (8, stack(65_536, 4097)),
+        (8, stack(65_536, 2048)),
+        (8, stack(SPAN + 4096, 4096)),
+        (8, cbor::map(&[])),
+        (8, with_keys(&[(0, cbor::uint(8192))])),
+        (8, with_keys(&[(1, cbor::uint(8192))])),
+        (
+            8,
+            with_keys(&[
+                (0, cbor::uint(8192)),
+                (1, cbor::uint(4096)),
+                (2, cbor::uint(0)),
+            ]),
+        ),
+        (
+            8,
+            with_keys(&[
+                (0, cbor::uint(8192)),
+                (1, cbor::uint(4096)),
+                (999, cbor::uint(0)),
+            ]),
+        ),
+        (
+            8,
+            with_keys(&[(0, cbor::text("8192")), (1, cbor::uint(4096))]),
+        ),
+        (8, pair(8192, 4096)),
+        (8, cbor::uint(8192)),
+    ];
+    for (key, value) in refused {
+        assert_refused(&exe_manifest(key, value), "manifest-1", "manifest", "M");
+    }
+}
+
+/// X1, X2 and X4 on an EXE (errata EX5 and EX3; reading A4).
+#[test]
+fn x1_x2_x4_program_cross_checks() {
+    assert_refused(
+        &exe_with(&|p| with(p, 1, cbor::bytes(&[0; 32]))),
+        "image",
+        "manifest",
+        "X1",
+    );
+    // The executable segment's file-backed bytes are [0, 5000), and its memory [0, 8192).
+    for (entry, ok) in [(0, true), (4999, true), (5000, false), (8192, false)] {
+        let f = exe_with(&|p| with(p, 5, cbor::uint(entry)));
+        if ok {
+            assert_ok(&f, "image");
+        } else {
+            assert_refused(&f, "image", "manifest", "X2");
+        }
+    }
+    // The last segment ends at 12,288. A larger span is allowed, and a smaller one is not.
+    for (span, ok) in [
+        (12288, true),
+        (16384, true),
+        (1 << 31, true),
+        (8192, false),
+        (4096, false),
+    ] {
+        let f = exe_with(&|p| with(p, 7, cbor::uint(span)));
+        if ok {
+            assert_ok(&f, "image");
+        } else {
+            assert_refused(&f, "image", "manifest", "X4");
+        }
+    }
+    // The zero-filled tail counts: a segment whose bytes fit in the span and whose memory does not.
+    let text = pattern(100, 1);
+    let mut pairs = exe_pairs(&sha256(&[&text]), 0);
+    pairs = with(pairs, 7, cbor::uint(4096));
+    let one = |mem_size: u64| {
+        build::image(
+            profile::EXE,
+            &[
+                Part::plain(kind::MANIFEST, cbor::map(&pairs).0),
+                Part::segment(flag::READ | flag::EXECUTE, text.clone(), 0, mem_size),
+            ],
+            None,
+        )
+    };
+    assert_ok(&one(4096), "image");
+    assert_refused(&one(8192), "image", "manifest", "X4");
+    // A bare manifest has no table to check against.
+    let m = exe_manifest(5, cbor::uint(1 << 40));
+    assert_ok(&m, "manifest-1");
+}
+
+/// The contract's two forms of an executable segment: its content ends on a page boundary, as a
+/// packer that pads it leaves it, or it does not. Both are valid.
+#[test]
+fn an_executable_segment_may_end_on_a_page_boundary_or_not() {
+    for len in [4096, 8192, 4095, 4097, 1] {
+        let text = pattern(len, 7);
+        let mem = text.len().next_multiple_of(4096) as u64;
+        let pairs = with(
+            exe_pairs(&sha256(&[&text]), text.len() as u64 - 1),
+            7,
+            cbor::uint(mem),
+        );
+        let parts = [
+            Part::plain(kind::MANIFEST, cbor::map(&pairs).0),
+            Part::segment(flag::READ | flag::EXECUTE, text, 0, mem),
+        ];
+        let v = assert_ok(&build::image(profile::EXE, &parts, None), "image");
+        assert_eq!(line(&v, "relocs"), "relocs none");
+    }
+}
+
+/// An EXE's relocations are read whatever its segments span, up to 2 GiB (errata A24): the last
+/// slot of a segment that ends at 2^31 exactly.
+#[test]
+fn an_exe_s_relocations_are_read_up_to_2_gib() {
+    const SPAN: u64 = 1 << 31;
+    let (text, data) = (pattern(64, 1), pattern(4096, 2));
+    let build_id = sha256(&[&text, &data]);
+    let pairs = with(exe_pairs(&build_id, 0), 7, cbor::uint(SPAN));
+    let image = |slot: u64| {
+        let parts = [
+            Part::plain(kind::MANIFEST, cbor::map(&pairs).0),
+            Part::segment(flag::READ | flag::EXECUTE, text.clone(), 0, 4096),
+            Part::segment(flag::READ | flag::WRITE, data.clone(), SPAN - 4096, 4096),
+            Part::plain(kind::RELOCS, slot.to_le_bytes().to_vec()),
+        ];
+        build::image(profile::EXE, &parts, None)
+    };
+    let v = assert_ok(&image(SPAN - 8), "image");
+    assert!(line(&v, "relocs").starts_with("relocs ok slots=1 slots_sha256="));
+    for outside in [SPAN, SPAN - 4096 - 8, 0] {
+        assert_refused(&image(outside), "image", "relocs", "R6");
+    }
+}
+
+#[test]
+fn a1_a_lib_has_only_the_schema() {
     let seg = Part::segment(flag::READ | flag::EXECUTE, vec![0x90; 20], 0, 4096);
-    for p in [profile::EXE, profile::LIB] {
-        let plain = Part::plain(kind::MANIFEST, cbor::map(&[(0, cbor::uint(1))]).0);
-        assert_ok(&build::image(p, &[plain, seg.clone()], None), "image");
-        let keyed = Part::plain(
-            kind::MANIFEST,
-            cbor::map(&[(0, cbor::uint(1)), (1, cbor::bytes(&[0; 32]))]).0,
-        );
-        assert_refused(
-            &build::image(p, &[keyed, seg.clone()], None),
-            "image",
-            "manifest",
-            "M",
-        );
+    let lib = |extra: &[(u64, cbor::Enc)]| {
+        let mut pairs = vec![(0, cbor::uint(1))];
+        pairs.extend_from_slice(extra);
+        let manifest = Part::plain(kind::MANIFEST, cbor::map(&pairs).0);
+        build::image(profile::LIB, &[manifest, seg.clone()], None)
+    };
+    assert_ok(&lib(&[]), "image");
+    assert_refused(
+        &lib(&[(1, cbor::bytes(&[0; 32]))]),
+        "image",
+        "manifest",
+        "M",
+    );
+    // EXE's keys are EXE's alone (errata EX3).
+    for key in [6, 7, 8] {
+        assert_refused(&lib(&[(key, cbor::uint(4096))]), "image", "manifest", "M");
     }
     for p in [profile::APP, profile::PKG, profile::DRV, profile::SYS] {
         let plain = Part::plain(
@@ -1434,6 +1942,7 @@ fn every_prefix_and_flip_is_rendered() {
     let images = [
         krn(),
         signed_krn_with(&|_| {}),
+        exe_with(&|p| p),
         sym(&[(1, ".debug_info")], &[kind::DWARF]),
     ];
     for f in &images {

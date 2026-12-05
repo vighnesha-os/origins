@@ -147,6 +147,9 @@ pub enum Phase {
     Read,
     /// `kernel::verify`: SHA-512, Ed25519, ML-DSA-87 and each section's Merkle check.
     Verify,
+    /// The first program's image (ADR-0002 Amendment 8): read, verified as the kernel's is, and
+    /// hashed. A bench build does nothing here.
+    Program,
     /// The kernel placed, the generator started, the first slide.
     Place,
     /// The allocations, the memory map's size, the framebuffer.
@@ -160,10 +163,11 @@ pub enum Phase {
 }
 
 impl Phase {
-    /// All six, in order.
-    pub const ALL: [Self; 6] = [
+    /// All seven, in order.
+    pub const ALL: [Self; 7] = [
         Self::Read,
         Self::Verify,
+        Self::Program,
         Self::Place,
         Self::Allocate,
         Self::Walks,
@@ -175,15 +179,16 @@ impl Phase {
         Self::ALL.into_iter().find(|p| p.number() == n)
     }
 
-    /// The phase's number, 1 to 6.
+    /// The phase's number, 1 to 7.
     pub const fn number(self) -> u8 {
         match self {
             Self::Read => 1,
             Self::Verify => 2,
-            Self::Place => 3,
-            Self::Allocate => 4,
-            Self::Walks => 5,
-            Self::Call => 6,
+            Self::Program => 3,
+            Self::Place => 4,
+            Self::Allocate => 5,
+            Self::Walks => 6,
+            Self::Call => 7,
         }
     }
 
@@ -191,6 +196,7 @@ impl Phase {
         match self {
             Self::Read => "reading the kernel",
             Self::Verify => "verifying it",
+            Self::Program => "the first program",
             Self::Place => "placing it and starting the generator",
             Self::Allocate => "the allocations and the framebuffer",
             Self::Walks => "the page tables and the table walks",
@@ -268,7 +274,7 @@ impl fmt::Display for Calibration {
     }
 }
 
-/// The last line: the deepest of the six, or why there was no measurement.
+/// The last line: the deepest of the seven, or why there was no measurement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Summary {
     /// The deepest phase and its depth.
@@ -494,7 +500,7 @@ mod tests {
             assert_eq!(Phase::from_number(p.number()), Some(p));
         }
         assert_eq!(Phase::from_number(0), None);
-        assert_eq!(Phase::from_number(7), None);
+        assert_eq!(Phase::from_number(8), None);
         let r = Record::of(Some((Phase::Walks, Depth::Bytes(4096))));
         assert_eq!(r.deepest(), Some((Phase::Walks, Depth::Bytes(4096))));
     }

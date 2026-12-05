@@ -40,5 +40,9 @@ onbf-merkle.workspace = true
 onbf-verify.workspace = true
 origin-paging = { path = "../../framekernel/paging" }
 
+# Host tests only: signed images of a program, good ones and ones the loader must refuse.
+[dev-dependencies]
+onbf-pack = { path = "../../developer-tools/onbf-pack", features = ["refused-images"] }
+
 [lints]
 workspace = true

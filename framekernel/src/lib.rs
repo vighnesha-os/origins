@@ -32,6 +32,8 @@
 //! - [`blockcache`]: the block cache's LRU index and write-back bookkeeping;
 //! - [`cache`]: the CPU cache hierarchy from CPUID leaf 04h;
 //! - [`channel`]: one channel's queues, limits and signals (ADR-0005 P8);
+//! - [`cit`]: the Code Integrity Table, made once from what the boot loader verified
+//!   (ADR-0002 Amendment 8);
 //! - [`core_image`]: `origin.core` as the build laid it out, and the check the kernel's build
 //!   runs on it (task S4-2);
 //! - [`clock`]: monotonic-clock arithmetic (ticks to nanoseconds and back) and the CPUID
@@ -134,6 +136,7 @@ pub mod blockcache;
 pub mod bootproof;
 pub mod cache;
 pub mod channel;
+pub mod cit;
 pub mod core_image;
 pub mod cpc;
 pub mod deflate;
@@ -167,6 +170,7 @@ pub use origin_frame::{
 pub use origin_paging as paging;
 pub mod ps2;
 pub mod quota;
+pub mod sealed;
 pub use origin_rendering as raster;
 
 /// The renderer's published CRCs, proven with the kernel's own CRC-32: the renderer's crate has
@@ -289,6 +293,9 @@ mod measured_stack;
 mod memory_object;
 #[cfg(target_os = "none")]
 mod migration_proof;
+// TASKS item 250: only in the late processors' build.
+#[cfg(origin_late_ap)]
+mod late_ap;
 // TASKS items 239 and 242: only in the panic-boot build.
 #[cfg(origin_panic_boot)]
 mod panic_boot;

@@ -14,8 +14,9 @@
 //! its own, and it forbids `unsafe`. It never panics on any input: it takes the parser lints of
 //! ONBF §12 (it may allocate, which §12 forbids `onbf-format`).
 //!
-//! Where the specification leaves room, it follows the readings A1–A26 named in VERDICT.md, each
-//! marked `reading Ann` at the rule that applies it.
+//! Where the specification left room, it follows VERDICT.md, whose readings A1–A36 the errata
+//! decide or record as settled (`READINGS.md` has each). A rule that comes from one names the
+//! reading or its errata row where it is applied.
 #![forbid(unsafe_code)]
 #![deny(
     clippy::panic,

@@ -13,6 +13,7 @@
 
 pub mod cli;
 pub mod corpus;
+mod program;
 pub mod sweep;
 
 use std::collections::BTreeMap;
@@ -194,10 +195,10 @@ fn declared(stage: &str, mode: &str, ctx: Context) -> Option<&'static str> {
     match stage {
         // U1: every profile.
         "binding" => Some("U1"),
-        // U2: every profile but KRN, and every manifest-P but 6.
-        "manifest" if profile.is_some_and(|p| p != 6) => Some("U2"),
-        // U3: EXE and LIB, and KRN images whose segments span more than 32 MiB.
-        "relocs" if matches!(profile, Some(1 | 2)) => Some("U3"),
+        // U2: every profile but EXE and KRN, and every manifest-P but 1 and 6.
+        "manifest" if profile.is_some_and(|p| p != 1 && p != 6) => Some("U2"),
+        // U3: LIB, and KRN images whose segments span more than 32 MiB.
+        "relocs" if profile == Some(2) => Some("U3"),
         "relocs" if profile == Some(6) && ctx.span > 1 << 25 => Some("U3"),
         _ => None,
     }

@@ -20,6 +20,10 @@
 //! - **A map tells its caller the address before the mapping can be used by any other call.**
 //!   If that fails, the mapping is taken back whatever the budget holds, and its cost charged
 //!   afterwards: a mapping nobody was told of does not stay.
+//! - **A sealed object is an image the boot loader verified** (K5): its pages as they lie, with no
+//!   frames of its own and no charge. A map of it enters no page: each is compared with its hash at
+//!   its first touch ([`crate::sealed`]). It is never writable, and executable only where the Code
+//!   Integrity Table lists it, which is asked at every map (K6; [`Kind::Sealed`]).
 //! - **The display is one more kind of object** (ADR-0005 Amendment 12; [`crate::display`]): the
 //!   device's own memory, with no frames and no charge. It maps into its holder's own space, once
 //!   at a time and whole, and the kernel can take it back at any moment.
@@ -30,6 +34,7 @@ use alloc::vec::Vec;
 use origin_abi::{Error, Handle};
 use origin_frame::display::DisplayMemory;
 use origin_frame::objref::ObjectRef;
+use origin_frame::sealed::SealedImage;
 use origin_frame::userspace::{Change, ChangeError, SharedFrame, UserSpace};
 
 use crate::cpu::without_interrupts;
@@ -55,6 +60,8 @@ enum Backing {
         memory: &'static DisplayMemory,
         loan: Loan,
     },
+    /// An image the boot loader verified (K5).
+    Sealed(&'static SealedImage),
 }
 
 /// Bytes of committed memory charged to an account, given back when this is dropped.
@@ -104,26 +111,38 @@ impl MemoryObject {
         Self(Backing::Display { memory, loan })
     }
 
+    /// `image`, which nothing writes: nothing is allocated, zeroed or charged for it (K5). No call
+    /// makes one. Until the Loader Service exists, only a boot proof does (TASKS item 247); the gate on
+    /// listed names holds that.
+    pub(crate) const fn of_sealed_image(image: &'static SealedImage) -> Self {
+        Self(Backing::Sealed(image))
+    }
+
     /// Its size in pages.
     pub(crate) fn pages(&self) -> u64 {
         match &self.0 {
             Backing::Frames { frames, .. } => frames.len() as u64,
             Backing::Display { memory, .. } => memory.pages(),
+            Backing::Sealed(image) => u64::from(image.pages()),
         }
     }
 
-    /// What kind of memory it stands for.
-    pub(crate) const fn kind(&self) -> Kind {
+    /// What kind of memory it stands for. Of an image it says what the Code Integrity Table says of
+    /// it now, so each call asks the table.
+    pub(crate) fn kind(&self) -> Kind {
         match self.0 {
             Backing::Frames { .. } => Kind::Frames,
             Backing::Display { .. } => Kind::Display,
+            Backing::Sealed(image) => Kind::Sealed {
+                executable: crate::cit::table().and_then(|table| table.executable(image.root())),
+            },
         }
     }
 
     /// The loan of the display it stands for, if it does.
     pub(crate) const fn loan(&self) -> Option<Loan> {
         match self.0 {
-            Backing::Frames { .. } => None,
+            Backing::Frames { .. } | Backing::Sealed(_) => None,
             Backing::Display { loan, .. } => Some(loan),
         }
     }
@@ -131,12 +150,12 @@ impl MemoryObject {
     /// The display, if it stands for that.
     pub(crate) const fn display_memory(&self) -> Option<&'static DisplayMemory> {
         match self.0 {
-            Backing::Frames { .. } => None,
+            Backing::Frames { .. } | Backing::Sealed(_) => None,
             Backing::Display { memory, .. } => Some(memory),
         }
     }
 
-    /// Enters the pages `asked` maps into `space` from `base`, all or none. `mapping::check` made
+    /// Maps the pages `asked` names into `space` from `base`, all or none. `mapping::check` made
     /// `asked` from a program's offset and length, and kept its pages inside the object on a
     /// wrongly guessed path too (ADR-0017 Z9). `None` if the object has no such pages.
     fn enter(
@@ -153,6 +172,12 @@ impl MemoryObject {
             // `check` gives the whole of it, read and write, or nothing (`Kind::Display`).
             Backing::Display { memory, loan } => {
                 Some(space.map_display(base, memory, || loan.is_open()))
+            }
+            Backing::Sealed(image) => {
+                let first = u32::try_from(asked.first).ok()?;
+                let pages = u32::try_from(asked.pages).ok()?;
+                let execute = asked.allow == Allow::ReadExecute;
+                Some(space.map_sealed(base, image, first, pages, execute))
             }
         }
     }
@@ -188,6 +213,7 @@ const fn access(allow: Allow) -> Access {
     match allow {
         Allow::Read => Access::Read,
         Allow::ReadWrite => Access::ReadWrite,
+        Allow::ReadExecute => Access::ReadExecute,
     }
 }
 
@@ -199,8 +225,8 @@ const fn refused(e: ChangeError) -> Refused {
         ChangeError::Limit => Refused::Tables,
         ChangeError::Map(MapError::OutOfMemory) => Refused::Memory,
         ChangeError::Withheld => Refused::Withheld,
-        // Not reached in this version: the run's addresses were checked (`mapping::check`), and no
-        // mapping of an object is executable. Entering a run can wait for processors, if a flush of the
+        // Not reached: the run's addresses were checked (`mapping::check`), and no frame of an object is
+        // both mapped executable and writable. Entering a run can wait for processors, if a flush of the
         // space is owed (`UserSpace::map_display`), but one that does not answer fails no map.
         _ => Refused::Other,
     }
@@ -493,8 +519,8 @@ pub(crate) fn protect(
         }
         // As in `unmap`: every page has its new permissions, and the mapping now allows `new`.
         Err(ChangeError::Stalled { .. }) => Err(Error::TimedOut),
-        // Nothing changed: a shared frame would be writable through one mapping and executable
-        // through another, which this version never maps, or the range was refused.
+        // Not reached: the new access is within the old one, and the range was checked when the
+        // mapping was made.
         Err(_) => return unchanged(Err(Error::InvalidArgs)),
     };
     without_interrupts(|| target.mappings.lock().end(base, new));

@@ -2,7 +2,8 @@
 //! userspace triple with the pinned `rustc` and `rust-lld`, using exactly the flags of
 //! `.cargo/userspace.toml`, describe it with `onbf-pack carried`, and relocate it at a base as the
 //! kernel's launch path does. Then the negative control: the same program linked with a writable
-//! code segment is refused.
+//! code segment is refused. And the same program through the commands `exe` and `sign-program`, to
+//! an image that the boot loader's own check accepts (TASKS item 238).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -273,5 +274,217 @@ fn the_command_line_reads_only_the_files_its_description_owns() {
 
     mode(&foreign, 0o600);
     mode(&unreadable, 0o600);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------- a program as an EXE image (TASKS item 238)
+
+/// Runs `onbf-pack` with `args`: its exit status, standard output and standard error.
+fn onbf_pack(args: &[&std::ffi::OsStr]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_onbf-pack"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// The `exe` command on `elf`, with a stack of `reserve` bytes, into `image` and `imports`.
+fn exe_into(
+    elf: &Path,
+    image: &Path,
+    imports: &Path,
+    reserve: &str,
+) -> (Option<i32>, String, String) {
+    onbf_pack(&[
+        "exe".as_ref(),
+        "--input".as_ref(),
+        elf.as_os_str(),
+        "--output".as_ref(),
+        image.as_os_str(),
+        "--imports".as_ref(),
+        imports.as_os_str(),
+        "--name".as_ref(),
+        "probe".as_ref(),
+        "--stack-reserve".as_ref(),
+        reserve.as_ref(),
+        "--stack-commit".as_ref(),
+        "0x4000".as_ref(),
+        "--flags".as_ref(),
+        "-C panic=abort".as_ref(),
+        "--rustc-version".as_ref(),
+        "1.100.0".as_ref(),
+        "--rustc-commit".as_ref(),
+        "58cf8f9c35b355199727627d07ae34a4e2846d67".as_ref(),
+        "--llvm-version".as_ref(),
+        "23.1.2".as_ref(),
+    ])
+}
+
+/// A compiled program goes through the two commands: `exe` writes the image and the table of its
+/// import slots, `sign-program` signs the image in the program's role, and the loader's check
+/// accepts it. What either refuses leaves nothing behind.
+#[test]
+fn the_command_line_makes_and_signs_a_program() {
+    use onbf_format::signature::Role;
+    use onbf_format::{ExeManifest, Image, ParseOptions, Profile};
+    use onbf_verify::{PublicKey, TrustedKey, key_id, verify_krn_block, verify_program_block};
+
+    let dir = std::env::temp_dir().join(format!("onbf-pack-exe-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let elf = dir.join("probe.elf");
+    fs::write(&elf, compile("exe", &[])).unwrap();
+    let (image, imports) = (dir.join("probe.ose"), dir.join("probe.imports.rs"));
+
+    // A stack that is no whole number of pages: refused, and neither file is there.
+    let (code, _, stderr) = exe_into(&elf, &image, &imports, "0x4001");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("a stack of 0x4001 bytes"), "{stderr}");
+    assert!(!image.exists() && !imports.exists());
+    // An option left out, and one of another command.
+    let (code, _, stderr) = onbf_pack(&["exe".as_ref(), "--input".as_ref(), elf.as_os_str()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    let (code, _, stderr) = onbf_pack(&["exe".as_ref(), "--key".as_ref(), elf.as_os_str()]);
+    assert_eq!(code, Some(2), "{stderr}");
+
+    let (code, stdout, stderr) = exe_into(&elf, &image, &imports, "0x100000");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stdout.starts_with("onbf-pack: wrote EXE ") && stdout.contains(", 0 imports, "),
+        "{stdout}"
+    );
+    let bytes = fs::read(&image).unwrap();
+    let developer = ParseOptions {
+        developer_mode: true,
+        ..ParseOptions::default()
+    };
+    let parsed = Image::parse(&bytes, developer).unwrap();
+    assert_eq!(parsed.header().profile, Profile::Exe);
+    let manifest = ExeManifest::decode(parsed.manifest().unwrap().stored).unwrap();
+    manifest.check_against(&parsed).unwrap();
+    assert_eq!(
+        (manifest.stack.reserve, manifest.stack.commit),
+        (0x10_0000, 0x4000)
+    );
+    assert_eq!(manifest.toolchain.rustc, "1.100.0");
+    let table = fs::read_to_string(&imports).unwrap();
+    assert!(
+        table.contains("pub(crate) static PROBE: ProgramImports = ProgramImports {")
+            && table.contains("    core: None,\n    imports: &[\n    ],\n"),
+        "{table}"
+    );
+    // The same input gives the same two files.
+    let (again, table_again) = (dir.join("again.ose"), dir.join("again.rs"));
+    let (code, _, stderr) = exe_into(&elf, &again, &table_again, "0x100000");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(fs::read(&again).unwrap(), bytes);
+    assert_eq!(fs::read_to_string(&table_again).unwrap(), table);
+
+    // A path given twice, however it is written, is refused before anything is read, and so is an
+    // `--imports` that is there and is no table of this program. Nothing of either is written.
+    let before = fs::read(&elf).unwrap();
+    let dotted = dir.join(".").join("probe.elf");
+    let missing = dir.join("none.ose");
+    for (output, table) in [
+        (&elf, &table_again),
+        (&dotted, &table_again),
+        (&image, &elf),
+        (&missing, &missing),
+        (&missing, &dir.join(".").join("none.ose")),
+    ] {
+        let (code, _, stderr) = exe_into(&elf, output, table, "0x100000");
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(stderr.contains(" are the same file, "), "{stderr}");
+    }
+    let notes = dir.join("notes.rs");
+    fs::write(&notes, "// Someone's own file.\n").unwrap();
+    let (code, _, stderr) = exe_into(&elf, &missing, &notes, "0x100000");
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("no earlier table of probe"), "{stderr}");
+    assert_eq!(fs::read(&notes).unwrap(), b"// Someone's own file.\n");
+    assert!(!missing.exists());
+    assert_eq!(fs::read(&elf).unwrap(), before);
+    assert_eq!(fs::read(&image).unwrap(), bytes);
+    // Its own earlier table is replaced.
+    let (code, _, stderr) = exe_into(&elf, &again, &table_again, "0x200000");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_ne!(fs::read(&again).unwrap(), bytes);
+    // A number is digits: no sign, and no prefix alone.
+    for number in ["+1048576", "-1", "0x+100000", "0x", "", "1 ", "0x100000g"] {
+        let (code, _, stderr) = exe_into(&elf, &image, &imports, number);
+        assert_eq!(code, Some(2), "{number}: {stderr}");
+    }
+
+    // Signing it. `sign` is the kernel's command and refuses it.
+    let (key, ed, ml) = (
+        dir.join("k.key"),
+        dir.join("k.ed25519"),
+        dir.join("k.mldsa"),
+    );
+    let (code, _, stderr) = onbf_pack(&[
+        "keygen".as_ref(),
+        "--key".as_ref(),
+        key.as_os_str(),
+        "--public-ed25519".as_ref(),
+        ed.as_os_str(),
+        "--public-mldsa".as_ref(),
+        ml.as_os_str(),
+        "--insecure-test-seed".as_ref(),
+        "TEST-ONLY a program's key".as_ref(),
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let signed = dir.join("signed.ose");
+    let sign = |command: &str, id: Option<&str>| {
+        let mut args: Vec<&std::ffi::OsStr> = vec![
+            command.as_ref(),
+            "--input".as_ref(),
+            image.as_os_str(),
+            "--output".as_ref(),
+            signed.as_os_str(),
+            "--key".as_ref(),
+            key.as_os_str(),
+            "--signing-time".as_ref(),
+            "1794000000".as_ref(),
+        ];
+        if let Some(id) = id {
+            args.extend(["--id".as_ref(), id.as_ref()] as [&std::ffi::OsStr; 2]);
+        }
+        onbf_pack(&args)
+    };
+    let (code, _, stderr) = sign("sign", None);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(!signed.exists(), "{stderr}");
+    let (code, _, _) = sign("sign-program", None);
+    assert_eq!(code, Some(2), "--id is required");
+    let (code, stdout, stderr) = sign("sign-program", Some("origin-probe"));
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stdout.starts_with("onbf-pack: signed EXE ")
+            && stdout.contains(" in the role origin-boot-program with a TEST KEY, key ID "),
+        "{stdout}"
+    );
+    let bytes = fs::read(&signed).unwrap();
+    let parsed = Image::parse(&bytes, ParseOptions::default()).unwrap();
+    let ed25519: [u8; 32] = fs::read(&ed).unwrap().try_into().unwrap();
+    let mldsa = fs::read(&ml).unwrap();
+    let public = PublicKey {
+        ed25519: &ed25519,
+        mldsa: &mldsa,
+    };
+    let store = |role| [TrustedKey { role, key: public }];
+    let block = parsed.signature_block().unwrap();
+    let digest = &parsed.header().content_digest;
+    assert_eq!(
+        verify_program_block(block, &store(Role::BootProgram), digest),
+        Ok(key_id(&public))
+    );
+    // A key that is trusted for the kernel alone verifies no program, and the block is no
+    // kernel's.
+    assert!(verify_program_block(block, &store(Role::Kernel), digest).is_err());
+    assert!(verify_krn_block(block, &store(Role::Kernel), digest).is_err());
     let _ = fs::remove_dir_all(&dir);
 }

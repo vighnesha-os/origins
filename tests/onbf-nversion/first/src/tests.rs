@@ -16,6 +16,8 @@ use super::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod exe;
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
@@ -133,10 +135,12 @@ fn inputs() -> Vec<(String, &'static str, Vec<u8>)> {
 }
 
 /// Each input in its own mode, every image also as `nested`, and every manifest in every
-/// `manifest-P`, so that each declared case and each other path is reached.
+/// `manifest-P`, so that each declared case and each other path is reached. This file's own EXE
+/// images ([`exe::images`]) are inputs too.
 fn renders() -> Vec<(String, String, Vec<u8>, String)> {
     let mut out = Vec::new();
-    for (name, mode, bytes) in inputs() {
+    let own = exe::images().into_iter().map(|(n, b)| (n, "image", b));
+    for (name, mode, bytes) in inputs().into_iter().chain(own) {
         let mut modes = vec![mode.to_string()];
         if mode == "image" {
             modes.push("nested".into());
@@ -244,6 +248,22 @@ const ENTRY: &[(&str, Value)] = &[
     ("statement", Value::Bytes(32)),
     ("sig_ed25519", Value::Bytes(64)),
     ("sig_mldsa", Value::Bytes(32)),
+];
+const EXE: &[(&str, Value)] = &[
+    ("schema", Value::Int),
+    ("build_id", Value::Bytes(32)),
+    ("rustc", Value::Hex),
+    ("rustc_commit", Value::Hex),
+    ("llvm", Value::Hex),
+    ("flags_digest", Value::Bytes(32)),
+    ("cpu_features", Value::Int),
+    ("shstk", Value::Int),
+    ("ibt", Value::Int),
+    ("entry", Value::Int),
+    ("abi", Value::Pair),
+    ("image_span", Value::Int),
+    ("stack_reserve", Value::Int),
+    ("stack_commit", Value::Int),
 ];
 const KRN: &[(&str, Value)] = &[
     ("schema", Value::Int),
@@ -397,7 +417,8 @@ fn read(text: &str, mode: &str) -> Result<Read, String> {
                 }
             }
             "manifest" => {
-                fields(rest, KRN)?;
+                let exe = r.profile == Some(1) || mode == "manifest-1";
+                fields(rest, if exe { EXE } else { KRN })?;
             }
             "relocs" => {
                 fields(rest, RELOCS)?;
@@ -428,14 +449,14 @@ fn declared(stage: &str, mode: &str, r: &Read) -> bool {
     match stage {
         // U1: every profile.
         "binding" => image_mode,
-        // U2: every profile but KRN, and every `manifest-P` but P = 6.
-        "manifest" if image_mode => r.profile != Some(6),
-        "manifest" => mode != "manifest-6",
-        // U3: EXE and LIB, and KRN images whose segments span more than 32 MiB.
+        // U2: every profile but EXE and KRN, and every `manifest-P` but P = 1 and 6.
+        "manifest" if image_mode => !matches!(r.profile, Some(1 | 6)),
+        "manifest" => !matches!(mode, "manifest-1" | "manifest-6"),
+        // U3: LIB, and KRN images whose segments span more than 32 MiB.
         "relocs" => {
             image_mode
                 && match r.profile {
-                    Some(1 | 2) => true,
+                    Some(2) => true,
                     Some(6) => r.span > PLACEMENT_CAP,
                     _ => false,
                 }
@@ -520,8 +541,14 @@ fn an_unknown_mode_is_one_line() {
 
 // ------------------------------------------------------------------ one refusal per stage
 
-/// The accepted KRN images among the committed inputs.
+/// The accepted KRN images among the committed inputs, and this file's EXE images.
 fn accepted_images() -> Vec<(String, Vec<u8>)> {
+    let mut all = accepted_kernels();
+    all.extend(exe::images());
+    all
+}
+
+fn accepted_kernels() -> Vec<(String, Vec<u8>)> {
     inputs()
         .into_iter()
         .filter(|(_, mode, bytes)| {
@@ -578,6 +605,11 @@ fn text(out: &mut Vec<u8>, t: &str) {
 /// and a statement naming the KRN profile and `content_digest`. Its signatures are filler:
 /// neither side verifies one (VERDICT §4.3, B7).
 fn sig_entry(role: u64, key: u8, chain: u64, content_digest: &[u8]) -> Vec<u8> {
+    sig_entry_for(6, role, key, chain, content_digest)
+}
+
+/// The same entry, its statement naming `profile`.
+fn sig_entry_for(profile: u64, role: u64, key: u8, chain: u64, content_digest: &[u8]) -> Vec<u8> {
     let suite = if role >= 4 { 2 } else { 1 };
     let mut e = Vec::new();
     head(&mut e, 5, 7);
@@ -594,7 +626,7 @@ fn sig_entry(role: u64, key: u8, chain: u64, content_digest: &[u8]) -> Vec<u8> {
     }
     head(&mut e, 0, 5);
     head(&mut e, 5, 7);
-    for (k, v) in [(0, 1), (1, 6)] {
+    for (k, v) in [(0, 1), (1, profile)] {
         head(&mut e, 0, k);
         head(&mut e, 0, v);
     }
@@ -865,8 +897,10 @@ fn each_stage_refuses_a_change_planted_for_it() {
         let mut t = img.clone();
         t[48] ^= 1;
         refused_at(&t, "digest");
-        // sigblock, in a signed image: the block's magic; then blocks the block verifier
-        // refuses for a KRN image: a second entry, and an entry with a chain (V2, V1).
+        // sigblock, in a signed image: the block's magic; then blocks that its parser refuses, in
+        // the mode `sigblock` too: an entry with a chain (V1, reading A28), and a statement whose
+        // profile does not exist (reading A30); then, for a KRN image, one that the block verifier
+        // refuses: a second entry (V2).
         let sig_offset = le64(img, 32) as usize;
         if sig_offset != 0 {
             let mut t = img.clone();
@@ -881,13 +915,27 @@ fn each_stage_refuses_a_change_planted_for_it() {
             let unsigned = &img[..end];
             let digest = &img[48..112];
             let two = sig_block(&[sig_entry(4, 0x11, 0, digest), sig_entry(5, 0x12, 0, digest)]);
-            let chained = sig_block(&[sig_entry(4, 0x11, 1, digest)]);
-            for block in [two, chained] {
+            let profile = u64::from(img[12]);
+            let role = if profile == 6 { 4 } else { 6 };
+            let good = sig_block(&[sig_entry_for(profile, role, 0x11, 0, digest)]);
+            assert!(render(&good, "sigblock").contains("\nsigblock ok "));
+            let text = render(&with_block(unsigned, &good), "image");
+            assert!(text.contains("\nsigblock ok "), "{name}:\n{text}");
+            let mut unparsed = vec![sig_block(&[sig_entry_for(profile, role, 0x11, 1, digest)])];
+            for none in [0, 9, 0x1_0000 + profile] {
+                unparsed.push(sig_block(&[sig_entry_for(none, role, 0x11, 0, digest)]));
+            }
+            for block in unparsed {
+                let text = render(&block, "sigblock");
+                assert!(text.contains("\nsigblock refused"), "{name}:\n{text}");
+                refused_at(&with_block(unsigned, &block), "sigblock");
+            }
+            if profile == 6 {
                 assert!(
-                    render(&block, "sigblock").contains("\nsigblock ok "),
+                    render(&two, "sigblock").contains("\nsigblock ok "),
                     "{name}"
                 );
-                refused_at(&with_block(unsigned, &block), "sigblock");
+                refused_at(&with_block(unsigned, &two), "sigblock");
             }
             *planted.entry("sigblock").or_default() += 1;
         }
@@ -1083,6 +1131,13 @@ fn manifest_lines_carry_the_manifest_s_values() {
             let (_, off, size, ..) = entry(&bytes, manifest_index(&bytes));
             bytes[off..off + size].to_vec()
         };
+        if mode == "manifest-1"
+            || line(&text, "structure ok ").is_some_and(|l| l.contains(" profile=1 "))
+        {
+            // `exe::the_line_is_verdict_s` has these, from values written down there.
+            ExeManifest::decode(&doc).unwrap();
+            continue;
+        }
         let m = KrnManifest::decode(&doc).unwrap();
         let t = &m.toolchain;
         let want = format!(
@@ -1156,7 +1211,7 @@ fn relocs_lines_carry_their_slots() {
 /// is `unimplemented`.
 #[test]
 fn the_placement_cap_is_case_u3_s_boundary() {
-    let images = accepted_images();
+    let images = accepted_kernels();
     let (name, img) = images
         .iter()
         .find(|(_, img)| render(img, "image").contains("\nrelocs ok "))

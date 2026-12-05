@@ -42,6 +42,8 @@ pub enum Error {
     PaddingNotZero(u64),
     /// The image does not contain exactly one MANIFEST section (§4.4).
     ManifestCount,
+    /// An EXE, LIB or KRN image has no SEGMENT section (§6.1, errata A11).
+    NoSegment,
     /// An EXE or LIB image has more than 16 SEGMENT sections (Appendix A).
     TooManySegments,
     /// A section entry breaks a rule; `index` is its position in the section table.
@@ -73,12 +75,16 @@ pub enum SectionError {
     /// A SEGMENT whose permission bits are not exactly R, RW (optionally RELRO) or RX
     /// (§6.1): for example no READ, RELRO without WRITE, or RELRO on RX.
     SegmentPermissions(u32),
-    /// MAPPABLE on a section that is never mapped: a DWARF section (errata G1).
+    /// MAPPABLE on a section that is neither a SEGMENT nor an IMAGE_FS (errata G1, A21).
     MappableNotAllowed,
     /// A kind not in §4.4, with or without REQUIRED (errata C13).
     UnknownKind(u32),
     /// A known kind that §4.4 does not allow in this profile.
     KindNotAllowedInProfile(u32),
+    /// In an EXE, a kind whose bytes are not defined yet, or EXPORTS, which §4.4 does not give to
+    /// EXE: "not supported" (errata EX3). Unlike the refusals beside it, it says that the image
+    /// may be newer than this reader.
+    KindNotSupported(u32),
     /// `compression` is not 0 or 1.
     UnknownCompression(u8),
     /// A MAPPABLE, MERKLE or MANIFEST section is compressed (errata C9, C12).
@@ -87,9 +93,11 @@ pub enum SectionError {
     TooLarge,
     /// An uncompressed section whose `content_size` differs from `stored_size`.
     SizeMismatch,
-    /// A section with no content that is not a SEGMENT, or a SEGMENT with `mem_size = 0`
-    /// (errata C14).
+    /// A section with no content that is not a SEGMENT, a SEGMENT with `mem_size = 0` (errata
+    /// C14), or a compressed section that stores no bytes (errata A27).
     EmptySection,
+    /// A second section of a kind that a table may hold once at most (errata A25).
+    Repeated(u32),
     /// `integrity` is not 0–3.
     UnknownIntegrity(u8),
     /// The integrity mode does not fit the section: Merkle hash blocks (2) on a

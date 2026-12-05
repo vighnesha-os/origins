@@ -15,22 +15,13 @@
 
 use crate::testing::{Reached, Rng, cases, mutate, mutate_window};
 use crate::tests::{
-    Builder, IMPORTS, MANIFEST, MAP, MERKLE, R, REQ, SEGMENT, STRINGS, Sec, W, X, align, dev,
-    entry, kernel_with_manifest, nested, put16, put32, put64, sha256, sha512, strict,
+    Builder, DEBUG_LINK, DWARF, EXPORTS, FIRMWARE, IMAGE_FS, IMPORTS, MANIFEST, MAP, MERKLE,
+    PAYLOAD, R, RELOCS, REQ, RESOURCES, SEGMENT, STRINGS, Sec, TLS, UNWIND, W, X, align, dev,
+    entry, kernel_with_manifest, nested, put16, put32, put64, sha256, sha512, smallest, strict,
 };
 use crate::tests_ocbor::krn_manifest_with_entry;
 use crate::*;
 
-const RESOURCES: u32 = 0x0003;
-const RELOCS: u32 = 0x0011;
-const EXPORTS: u32 = 0x0013;
-const TLS: u32 = 0x0014;
-const UNWIND: u32 = 0x0015;
-const IMAGE_FS: u32 = 0x0020;
-const PAYLOAD: u32 = 0x0030;
-const FIRMWARE: u32 = 0x0040;
-const DEBUG_LINK: u32 = 0x00F1;
-const DWARF: u32 = 0x00F2;
 const RELRO: u32 = Flags::RELRO;
 
 const KINDS: [u32; 15] = [
@@ -93,6 +84,15 @@ fn shapes() -> Vec<(Builder, ParseOptions)> {
     b.sections.push(Sec::plain(FIRMWARE, 4097));
     b.sections.push(Sec::plain(IMAGE_FS, 8));
     all.push((b, strict()));
+
+    // A mapped filesystem image, the one kind beside SEGMENT that may be MAPPABLE (errata A21).
+    let mut b = Builder::minimal(profile(Profile::App));
+    b.sections.push(Sec::plain(RESOURCES, 100));
+    let mut mapped = Sec::plain(IMAGE_FS, 4096);
+    mapped.flags |= MAP;
+    mapped.integrity = 1;
+    b.sections.push(mapped);
+    all.push((b, strict()));
     let mut b = Builder::minimal(profile(Profile::Pkg));
     b.sections.push(Sec::plain(PAYLOAD, 300));
     all.push((b, strict()));
@@ -106,23 +106,32 @@ fn shapes() -> Vec<(Builder, ParseOptions)> {
     b.sections.push(Sec::plain(EXPORTS, 40));
     all.push((b, strict()));
 
-    // 31 sections: the table ends exactly on a page, so there is no table padding.
-    let mut b = Builder::minimal(profile(Profile::Exe));
+    // 31 sections: the table ends exactly on a page, so there is no table padding. FIRMWARE is a
+    // kind that may repeat (errata A25).
+    let mut b = Builder::minimal(profile(Profile::Drv));
     b.sections
-        .extend((0..30).map(|i| Sec::plain(STRINGS, 1 + i * 3)));
+        .extend((0..30).map(|i| Sec::plain(FIRMWARE, 1 + i * 3)));
+    all.push((b, strict()));
+
+    // A program: everything an EXE may hold today (errata EX3).
+    let mut b = Builder::kernel();
+    b.profile = profile(Profile::Exe);
+    b.sections.push(Sec::plain(RELOCS, 24));
+    b.sections
+        .push(Sec::segment(R | W | RELRO, 16, 4 * 4096, 4096, NO_MERKLE));
     all.push((b, strict()));
 
     for p in [1, 2, 3, 4, 5, 6, 7, 8] {
-        all.push((Builder::minimal(p), strict()));
+        all.push((smallest(p), strict()));
     }
     all
 }
 
 /// The 256-section image: built once and picked rarely, since it costs far more per case.
 fn widest_shape() -> (Builder, ParseOptions) {
-    let mut b = Builder::minimal(Profile::Exe as u16);
+    let mut b = Builder::minimal(Profile::Pkg as u16);
     b.sections
-        .extend((0..255).map(|i| Sec::plain(STRINGS, 1 + i % 9)));
+        .extend((0..255).map(|i| Sec::plain(PAYLOAD, 1 + i % 9)));
     (b, strict())
 }
 
@@ -183,7 +192,7 @@ fn model_fault(b: &mut Builder, rng: &mut Rng) {
     }
     let n = b.sections.len();
     let i = rng.below(n);
-    match rng.below(25) {
+    match rng.below(26) {
         0 => b.sections[i].kind = rng.pick(&KINDS),
         1 => b.sections[i].kind = rng.edge_u32(),
         2 => b.sections[i].flags ^= 1 << rng.below(8),
@@ -242,6 +251,18 @@ fn model_fault(b: &mut Builder, rng: &mut Rng) {
             let m = b.sections.iter_mut().find(|s| s.kind == MANIFEST);
             if let Some(m) = m {
                 m.stored.resize((1 << 20) + rng.below(2), 0);
+            }
+        }
+        // Another composite (A27): compressed, with a content, in a section that may be, and
+        // nothing stored.
+        24 => {
+            let may_be = |s: &&mut Sec| {
+                !matches!(s.kind, MANIFEST | MERKLE) && s.flags & MAP == 0 && s.integrity == 0
+            };
+            if let Some(s) = b.sections.iter_mut().find(may_be) {
+                s.compression = 1;
+                s.content_size = Some(1 + rng.below(9000) as u64);
+                s.stored.clear();
             }
         }
         _ => b.signature = Some(vec![0x5A; rng.pick(&[1, 8, 9, 64, 4096])]),
@@ -329,11 +350,13 @@ fn section_error_name(e: SectionError) -> &'static str {
         S::MappableNotAllowed => "MappableNotAllowed",
         S::UnknownKind(_) => "UnknownKind",
         S::KindNotAllowedInProfile(_) => "KindNotAllowedInProfile",
+        S::KindNotSupported(_) => "KindNotSupported",
         S::UnknownCompression(_) => "UnknownCompression",
         S::CompressionNotAllowed => "CompressionNotAllowed",
         S::TooLarge => "TooLarge",
         S::SizeMismatch => "SizeMismatch",
         S::EmptySection => "EmptySection",
+        S::Repeated(_) => "Repeated",
         S::UnknownIntegrity(_) => "UnknownIntegrity",
         S::IntegrityNotAllowed(_) => "IntegrityNotAllowed",
         S::MerkleIndex(_) => "MerkleIndex",
@@ -369,6 +392,7 @@ fn error_name(e: Error) -> &'static str {
         Error::TrailingData => "TrailingData",
         Error::PaddingNotZero(_) => "PaddingNotZero",
         Error::ManifestCount => "ManifestCount",
+        Error::NoSegment => "NoSegment",
         Error::TooManySegments => "TooManySegments",
         Error::Section { error, .. } => section_error_name(error),
         Error::ContentDigestMismatch => "ContentDigestMismatch",
@@ -378,7 +402,7 @@ fn error_name(e: Error) -> &'static str {
 }
 
 /// Every refusal the container soak must reach.
-const IMAGE_REFUSALS: [&str; 48] = [
+const IMAGE_REFUSALS: [&str; 52] = [
     "Truncated",
     "BadMagic",
     "UnsupportedFormatMajor",
@@ -395,6 +419,7 @@ const IMAGE_REFUSALS: [&str; 48] = [
     "TrailingData",
     "PaddingNotZero",
     "ManifestCount",
+    "NoSegment",
     "TooManySegments",
     "ContentDigestMismatch",
     "NotSha256Section",
@@ -407,11 +432,14 @@ const IMAGE_REFUSALS: [&str; 48] = [
     "MappableNotAllowed",
     "UnknownKind",
     "KindNotAllowedInProfile",
+    "KindNotSupported",
     "UnknownCompression",
     "CompressionNotAllowed",
     "TooLarge",
     "SizeMismatch",
     "EmptySection",
+    "EmptySection (A27)",
+    "Repeated",
     "UnknownIntegrity",
     "IntegrityNotAllowed",
     "MerkleIndex",
@@ -448,9 +476,106 @@ fn assert_refusal_is_truthful(case: usize, bytes: &[u8], e: Error) {
         } => {
             assert_ne!(expected, found, "case {case}: section {index}");
         }
+        Error::Section {
+            index,
+            error: SectionError::KindNotSupported(kind),
+        } => {
+            assert_eq!(
+                bytes[12],
+                Profile::Exe as u8,
+                "case {case}: section {index}"
+            );
+            assert!(NOT_YET_IN_EXE.contains(&kind), "case {case}: {kind:#x}");
+        }
+        Error::Section {
+            index,
+            error: SectionError::KindNotAllowedInProfile(kind),
+        } => {
+            assert!(
+                bytes[12] != Profile::Exe as u8 || !NOT_YET_IN_EXE.contains(&kind),
+                "case {case}: section {index}: {kind:#x} is \"not supported\" in an EXE"
+            );
+        }
+        // Errata A25: the kind is one of its nine, and an earlier section has it too.
+        Error::Section {
+            index,
+            error: SectionError::Repeated(kind),
+        } => {
+            let kinds = table_kinds(bytes);
+            let index = usize::from(index);
+            assert!(AT_MOST_ONE.contains(&kind), "case {case}: {kind:#x}");
+            assert_eq!(kinds[index], kind, "case {case}: section {index}");
+            assert!(
+                kinds[..index].contains(&kind),
+                "case {case}: section {index} is the first of kind {kind:#x}"
+            );
+        }
+        // Errata A21.
+        Error::Section {
+            index,
+            error: SectionError::MappableNotAllowed,
+        } => {
+            let e = entry(usize::from(index));
+            let flags = u32::from_le_bytes(bytes[e + 4..e + 8].try_into().unwrap());
+            let kind = table_kinds(bytes)[usize::from(index)];
+            assert_ne!(flags & MAP, 0, "case {case}: section {index}");
+            assert!(
+                !matches!(kind, SEGMENT | IMAGE_FS),
+                "case {case}: section {index}: {kind:#x} may be MAPPABLE"
+            );
+        }
+        // Errata C14, and A27 for a compressed section.
+        Error::Section {
+            index,
+            error: SectionError::EmptySection,
+        } => {
+            let (_, content, mem) = sizes(bytes, index);
+            let nothing = if table_kinds(bytes)[usize::from(index)] == SEGMENT {
+                mem == 0
+            } else {
+                content == 0
+            };
+            assert!(
+                nothing || stores_no_frame(bytes, index),
+                "case {case}: section {index} holds something"
+            );
+        }
+        // §6.1, errata A11.
+        Error::NoSegment => {
+            assert!(matches!(bytes[12], 1 | 2 | 6), "case {case}: {}", bytes[12]);
+            assert!(!table_kinds(bytes).contains(&SEGMENT), "case {case}");
+        }
         _ => {}
     }
 }
+
+/// A section's stored, content and memory sizes, read from the bytes alone.
+fn sizes(bytes: &[u8], index: u16) -> (u64, u64, u64) {
+    let e = entry(usize::from(index));
+    let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    (word(e + 16), word(e + 24), word(e + 40))
+}
+
+/// Whether a section says it is compressed and has a content, and stores nothing: what errata A27
+/// refuses and C14 does not.
+fn stores_no_frame(bytes: &[u8], index: u16) -> bool {
+    let (stored, content, _) = sizes(bytes, index);
+    bytes[entry(usize::from(index)) + 48] == 1 && stored == 0 && content != 0
+}
+
+/// The kinds in the section table, read from the bytes alone.
+fn table_kinds(bytes: &[u8]) -> Vec<u32> {
+    let count = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+    (0..count)
+        .map(|i| u32::from_le_bytes(bytes[entry(i)..entry(i) + 4].try_into().unwrap()))
+        .collect()
+}
+
+/// The kinds a table holds once at most (errata A25), from the specification rather than from the
+/// parser's bits.
+const AT_MOST_ONE: [u32; 9] = [
+    STRINGS, RESOURCES, RELOCS, IMPORTS, EXPORTS, TLS, UNWIND, IMAGE_FS, DEBUG_LINK,
+];
 
 /// The byte image an accepted [`Image`] describes, written from its parsed view alone.
 /// Everything not written stays zero, which is exactly what padding must be.
@@ -503,14 +628,21 @@ fn reencode(image: &Image<'_>) -> Vec<u8> {
     out
 }
 
-/// The §4.4 table, from the specification rather than from the parser's bit sets.
+/// What errata EX3 calls "not supported" in an EXE: what §4.4 gives to it and has no bytes yet, and
+/// EXPORTS, which §4.4 does not give to it.
+const NOT_YET_IN_EXE: [u32; 7] = [
+    STRINGS, RESOURCES, IMPORTS, EXPORTS, TLS, UNWIND, DEBUG_LINK,
+];
+
+/// The §4.4 table with errata EX3, from the specification rather than from the parser's bit sets.
 fn kind_allowed_in(kind: u32, profile: Profile) -> bool {
     use Profile::*;
     match kind {
         MANIFEST | MERKLE => true,
-        STRINGS | RESOURCES => matches!(profile, Exe | App | Pkg | Drv),
-        SEGMENT | RELOCS | UNWIND | DEBUG_LINK => matches!(profile, Exe | Lib | Krn),
-        IMPORTS | TLS => matches!(profile, Exe | Lib),
+        STRINGS | RESOURCES => matches!(profile, App | Pkg | Drv),
+        SEGMENT | RELOCS => matches!(profile, Exe | Lib | Krn),
+        UNWIND | DEBUG_LINK => matches!(profile, Lib | Krn),
+        IMPORTS | TLS => profile == Lib,
         EXPORTS => matches!(profile, Lib | Krn),
         IMAGE_FS => matches!(profile, App | Drv),
         PAYLOAD => profile == Pkg,
@@ -583,8 +715,8 @@ fn assert_rules(case: usize, bytes: &[u8], image: &Image<'_>, options: ParseOpti
         match e.compression {
             Compression::None => assert_eq!(e.content_size, e.stored_size, "{at}"),
             Compression::Zstd => assert!(
-                !mappable && k != Kind::Merkle && k != Kind::Manifest,
-                "{at}: compression not allowed (§4.3, C9, C12)"
+                !mappable && k != Kind::Merkle && k != Kind::Manifest && e.stored_size > 0,
+                "{at}: compression not allowed (§4.3, C9, C12), or no frame (A27)"
             ),
         }
 
@@ -616,10 +748,11 @@ fn assert_rules(case: usize, bytes: &[u8], image: &Image<'_>, options: ParseOpti
             assert!(e.content_size <= 1 << 20, "{at}: (C12)");
         }
 
-        // G1: a DWARF section is never mapped.
-        if k == Kind::Dwarf {
-            assert!(!mappable, "{at}: a DWARF section is never MAPPABLE (G1)");
-        }
+        // A21, and with it G1: no other kind is ever mapped.
+        assert!(
+            !mappable || matches!(e.kind, SEGMENT | IMAGE_FS),
+            "{at}: only a SEGMENT or an IMAGE_FS is MAPPABLE (A21)"
+        );
 
         // The digest and merkle_index fields (C9, C10, C11).
         if matches!(
@@ -661,8 +794,20 @@ fn assert_rules(case: usize, bytes: &[u8], image: &Image<'_>, options: ParseOpti
         }
     }
     assert_eq!(manifests, 1, "case {case}: §4.4");
-    if matches!(h.profile, Profile::Exe | Profile::Lib) {
-        assert!(segments <= 16, "case {case}: Appendix A");
+    match h.profile {
+        Profile::Exe | Profile::Lib => {
+            assert!(
+                (1..=16).contains(&segments),
+                "case {case}: §6.1: {segments}"
+            );
+        }
+        Profile::Krn => assert!(segments >= 1, "case {case}: A11"),
+        _ => assert_eq!(segments, 0, "case {case}: §4.4"),
+    }
+    let kinds = table_kinds(bytes);
+    for kind in AT_MOST_ONE {
+        let n = kinds.iter().filter(|&&k| k == kind).count();
+        assert!(n <= 1, "case {case}: {n} sections of kind {kind:#x} (A25)");
     }
     for s in image.sections() {
         if s.entry.kind() == Kind::Merkle {
@@ -903,7 +1048,15 @@ fn mutated_images_are_refused_or_keep_every_section_4_rule() {
         let result = Image::parse(&bytes, options);
         match &result {
             Err(e) => {
-                reached.hit(error_name(*e));
+                // One refusal for two rules: A27's is counted by itself, so that the soak must
+                // reach it.
+                reached.hit(match *e {
+                    Error::Section {
+                        index,
+                        error: SectionError::EmptySection,
+                    } if stores_no_frame(&bytes, index) => "EmptySection (A27)",
+                    e => error_name(e),
+                });
                 assert_refusal_is_truthful(case, &bytes, *e);
             }
             Ok(image) => assert_accepted(case, &bytes, image, options, &mut rng, &mut reached),

@@ -1,5 +1,5 @@
 //! OCBOR-1 (ONBF §5): RFC 8949's core deterministic encoding, restricted further. Rules O1–O8 of
-//! `VERDICT.md` §4.5, which also bind the signature block's maps (§7.1).
+//! `VERDICT.md` §4.6, which also bind the signature block's maps (§7.1).
 //!
 //! The decoder recurses once per nested container, and refuses a container deeper than 16 before
 //! it recurses, so its depth is bounded by the specification's limit, never by the input.

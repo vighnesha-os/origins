@@ -150,7 +150,7 @@ impl fmt::Display for CarriedError {
             Self::Elf(e) => write!(f, "ELF input: {e}"),
             Self::CodeSegments(n) => write!(
                 f,
-                "the program has {n} read-execute segments; a carried program has exactly one"
+                "the program has {n} read-execute segments; a program has exactly one"
             ),
             Self::ImportSlot(slot) => write!(
                 f,
@@ -478,6 +478,48 @@ fn is_name(name: &str, first: fn(u8) -> bool, rest: fn(u8) -> bool) -> bool {
         && bytes.iter().all(|&b| rest(b) || b == b'_')
 }
 
+/// Refuses a `name` that is not a lower-case Rust identifier of at most 64 bytes.
+pub(crate) fn check_name(name: &str) -> Result<(), CarriedError> {
+    let lower = |b: u8| b.is_ascii_lowercase();
+    if is_name(name, lower, |b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit()
+    }) {
+        Ok(())
+    } else {
+        Err(CarriedError::Name(name.to_string()))
+    }
+}
+
+/// `digest`'s bytes as rows of a Rust array inside a field.
+pub(crate) fn digest_rows(digest: &[u8; 32]) -> String {
+    let mut text = String::new();
+    for row in digest.chunks(8) {
+        let bytes: Vec<String> = row.iter().map(|b| format!("{b:#04x},")).collect();
+        text.push_str(&format!("        {}\n", bytes.join(" ")));
+    }
+    text
+}
+
+/// The `core` field of a description: the release fingerprint of the `origin.core` it was bound
+/// against.
+pub(crate) fn core_field(release: Option<&[u8; 32]>) -> String {
+    match release {
+        None => "    core: None,\n".to_string(),
+        Some(release) => format!("    core: Some([\n{}    ]),\n", digest_rows(release)),
+    }
+}
+
+/// The rows of an `imports` field.
+pub(crate) fn import_rows(imports: &[CarriedImport]) -> String {
+    let row = |i: &CarriedImport| {
+        format!(
+            "        Import {{ slot: {:#x}, export: {}, symbol: \"{}\" }},\n",
+            i.slot, i.export, i.symbol
+        )
+    };
+    imports.iter().map(row).collect()
+}
+
 impl Carried {
     /// The kernel-private description of this program: `{name}.rs`, then one `{name}.{i}.bin`
     /// for each segment `i` with bytes. The Rust file defines `pub(crate) static {NAME}:
@@ -485,13 +527,7 @@ impl Carried {
     /// where it is included, and finds the byte files in the directory the environment variable
     /// `variable` names when the kernel is compiled.
     pub fn rust(&self, name: &str, variable: &str) -> Result<Vec<File>, CarriedError> {
-        if !is_name(
-            name,
-            |b| b.is_ascii_lowercase(),
-            |b| b.is_ascii_lowercase() || b.is_ascii_digit(),
-        ) {
-            return Err(CarriedError::Name(name.to_string()));
-        }
+        check_name(name)?;
         if !is_name(
             variable,
             |b| b.is_ascii_uppercase(),
@@ -543,24 +579,9 @@ impl Carried {
             text.push_str(&format!("        {}\n", offsets.join(" ")));
         }
         text.push_str("    ],\n    imports: &[\n");
-        for import in &self.imports {
-            text.push_str(&format!(
-                "        Import {{ slot: {:#x}, export: {}, symbol: \"{}\" }},\n",
-                import.slot, import.export, import.symbol
-            ));
-        }
+        text.push_str(&import_rows(&self.imports));
         text.push_str("    ],\n");
-        match &self.core {
-            None => text.push_str("    core: None,\n"),
-            Some(release) => {
-                text.push_str("    core: Some([\n");
-                for row in release.chunks(8) {
-                    let bytes: Vec<String> = row.iter().map(|b| format!("{b:#04x},")).collect();
-                    text.push_str(&format!("        {}\n", bytes.join(" ")));
-                }
-                text.push_str("    ]),\n");
-            }
-        }
+        text.push_str(&core_field(self.core.as_ref()));
         text.push_str("};\n");
         files.insert(0, (format!("{name}.rs"), text.into_bytes()));
         Ok(files)

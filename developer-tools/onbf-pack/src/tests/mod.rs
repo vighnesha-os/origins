@@ -7,6 +7,7 @@ mod convert;
 mod corelib;
 mod elf_writer;
 mod encodings;
+mod exe;
 mod imports;
 mod reject;
 mod sign;

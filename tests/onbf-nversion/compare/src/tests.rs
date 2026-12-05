@@ -95,15 +95,15 @@ fn a_missing_result_line_is_a_disagreement() {
 
 #[test]
 fn a_declared_unimplemented_stage_is_counted_and_its_result_difference_uncompared() {
-    // U2: an EXE manifest; the first side refuses the whole input through it.
+    // U2: a LIB manifest; the first side refuses the whole input through it.
     let a = v(
         "image",
-        "structure ok profile=1\nmanifest unimplemented\nrelocs unimplemented\n",
+        "structure ok profile=2\nmanifest unimplemented\nrelocs unimplemented\n",
         "refused",
     );
     let b = v(
         "image",
-        "structure ok profile=1\nmanifest ok schema=1\nrelocs none\n",
+        "structure ok profile=2\nmanifest ok schema=1\nrelocs none\n",
         "accepted",
     );
     let o = compare(&input("image"), &a, &b);
@@ -118,45 +118,52 @@ fn a_declared_unimplemented_stage_is_counted_and_its_result_difference_uncompare
 
 #[test]
 fn an_unimplemented_stage_outside_the_list_fails() {
-    // KRN's manifest is not declared (U2 covers every profile but KRN).
-    let a = v(
-        "image",
-        "structure ok profile=6\nmanifest unimplemented\n",
-        "accepted",
-    );
-    let b = v(
-        "image",
-        "structure ok profile=6\nmanifest ok schema=1\n",
-        "accepted",
-    );
-    let d = compare(&input("image"), &a, &b)
-        .disagreement
-        .expect("refused");
-    assert_eq!((d.stage.as_str(), d.class), ("manifest", Class::Form));
+    // Neither an EXE's nor a KRN's manifest is declared (U2 covers every other profile), nor an
+    // EXE's relocations, whatever its segments span (U3).
+    for (profile, stage, right) in [
+        (1, "manifest", "manifest ok schema=1"),
+        (6, "manifest", "manifest ok schema=1"),
+        (1, "relocs", "relocs none"),
+    ] {
+        let structure = format!(
+            "structure ok profile={profile}\nsection 0 kind=16 mem_offset=0 mem_size=2147483648\n"
+        );
+        let a = v(
+            "image",
+            &format!("{structure}{stage} unimplemented\n"),
+            "accepted",
+        );
+        let b = v("image", &format!("{structure}{right}\n"), "accepted");
+        let d = compare(&input("image"), &a, &b)
+            .disagreement
+            .unwrap_or_else(|| panic!("profile {profile}'s {stage} is taken for declared"));
+        assert_eq!((d.stage.as_str(), d.class), (stage, Class::Form));
+    }
     // `ocbor` is never declared.
     let a = v(
-        "manifest-1",
+        "manifest-2",
         "ocbor unimplemented\nmanifest unimplemented\n",
         "accepted",
     );
-    let b = v("manifest-1", "ocbor ok\nmanifest ok schema=1\n", "accepted");
-    assert!(compare(&input("manifest-1"), &a, &b).disagreement.is_some());
-    // A manifest-P mode but 6 is U2's.
+    let b = v("manifest-2", "ocbor ok\nmanifest ok schema=1\n", "accepted");
+    assert!(compare(&input("manifest-2"), &a, &b).disagreement.is_some());
+    // A manifest-P mode but 1 and 6 is U2's.
     let a = v(
-        "manifest-1",
+        "manifest-2",
         "ocbor ok\nmanifest unimplemented\n",
         "accepted",
     );
-    let o = compare(&input("manifest-1"), &a, &b);
+    let o = compare(&input("manifest-2"), &a, &b);
     assert!(o.disagreement.is_none());
     assert_eq!(o.unimplemented, [("manifest".to_owned(), "U2")]);
-    let a = v(
-        "manifest-6",
-        "ocbor ok\nmanifest unimplemented\n",
-        "accepted",
-    );
-    let b = v("manifest-6", "ocbor ok\nmanifest ok schema=1\n", "accepted");
-    assert!(compare(&input("manifest-6"), &a, &b).disagreement.is_some());
+    for mode in ["manifest-1", "manifest-6"] {
+        let a = v(mode, "ocbor ok\nmanifest unimplemented\n", "accepted");
+        let b = v(mode, "ocbor ok\nmanifest ok schema=1\n", "accepted");
+        assert!(
+            compare(&input(mode), &a, &b).disagreement.is_some(),
+            "{mode}"
+        );
+    }
 }
 
 #[test]

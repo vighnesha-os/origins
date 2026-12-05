@@ -46,21 +46,27 @@
 )]
 
 mod error;
+mod execute;
 mod header;
 mod image;
 mod manifest;
 pub mod ocbor;
 mod read;
+mod relocs;
 mod section;
 pub mod signature;
 
 pub use error::{Error, SectionError};
+pub use execute::{ExecutableError, executable_pages};
 pub use header::{
     ARCH_X86_64, ENTRY_SIZE, FORMAT_MAJOR, HEADER_SIZE, Header, MAGIC, MAX_SECTIONS,
     MAX_SIGNATURE_BLOCK, Profile,
 };
 pub use image::{Image, ParseOptions, Section};
-pub use manifest::{Cet, CpuFeatures, FieldPath, KrnManifest, ManifestError, Toolchain};
+pub use manifest::{
+    Cet, CpuFeatures, ExeManifest, FieldPath, KrnManifest, ManifestError, Stack, Toolchain,
+};
+pub use relocs::{RelocsError, read_relocs};
 pub use section::{
     Compression, Flags, Integrity, Kind, MAX_IMAGE_SPAN, MAX_MANIFEST, MAX_SECTION_CONTENT,
     MAX_SEGMENTS_EXE_LIB, NO_MERKLE, PAGE_SIZE, SMALL_ALIGN, SectionEntry, merkle_hash_blocks,
@@ -74,6 +80,8 @@ mod proofs;
 mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_exe;
 #[cfg(test)]
 mod tests_ocbor;
 #[cfg(test)]

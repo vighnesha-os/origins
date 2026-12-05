@@ -74,25 +74,27 @@ impl Drop for QuietPanics {
 /// silently stops reaching a stage fails the run (control C-e). Fast form, then full; see
 /// [`RESEALED_FULL`] for where the figures come from.
 const MINIMUM: [(&str, usize, usize); 9] = [
-    ("structure", 1000, 175_000),
-    ("digest", 350, 35_000),
-    ("sigblock", 350, 30_000),
-    ("binding", 350, 30_000),
-    ("integrity", 130, 20_000),
-    ("ocbor", 130, 12_000),
-    ("manifest", 100, 12_000),
-    ("relocs", 50, 3_000),
-    ("merkle", 5, 5),
+    ("structure", 90_000, 900_000),
+    ("digest", 24_000, 110_000),
+    ("sigblock", 1_300, 90_000),
+    ("binding", 450, 65_000),
+    ("integrity", 400, 65_000),
+    ("ocbor", 300, 38_000),
+    ("manifest", 280, 26_000),
+    ("relocs", 150, 10_500),
+    ("merkle", 6, 6),
 ];
 /// The stages a declared case covers wholly (VERDICT.md §3.3, U1): every other stage must be
 /// really compared on at least one input.
 const WHOLLY_DECLARED: [&str; 1] = ["binding"];
 /// The least the resealed inputs must pass the content digest, fast form and full (control C-e).
-/// Each minimum here is about a quarter of what the sweep reached on 2026-11-28 (contract §5).
-const RESEALED_FAST: usize = 40;
-const RESEALED_FULL: usize = 20_000;
-/// The fuzz seeds, read from four directories: eight in each (TASKS item 144; VERDICT.md §7).
-const SEEDS: usize = 32;
+/// Each minimum here is about a quarter of what the sweep reached on 2026-12-04 (contract §5),
+/// with the first side of TASKS items 182, 189, 190 and 238 and the program images of item 241.
+const RESEALED_FAST: usize = 110;
+const RESEALED_FULL: usize = 64_000;
+/// The fuzz seeds, read from four directories (TASKS item 144; VERDICT.md §7): eight in each, and
+/// four program images from the first side's packer (TASKS item 238).
+const SEEDS: usize = 36;
 
 struct Args {
     level: Level,

@@ -61,9 +61,79 @@ fn matches_independent_reference_vectors() {
             cols[4],
             "MERKLE section, size {n}"
         );
+        // The leaf hashes alone: the same root while they are made, and from them.
+        let mut leaves = vec![[0xEEu8; HASH_SIZE]; shape.leaves() as usize];
+        assert_eq!(
+            root_and_leaves(&data, &mut leaves).unwrap(),
+            streamed,
+            "root beside the leaves, size {n}"
+        );
+        assert_eq!(
+            root_of_leaves(n as u64, &leaves).unwrap(),
+            streamed,
+            "root of the leaves, size {n}"
+        );
         count += 1;
     }
     assert_eq!(count, 17);
+}
+
+/// The leaf hashes [`root_and_leaves`] writes are those the MERKLE section stores in its lowest
+/// level, which is its last, and each is of its own block, the last one with zeros after it.
+#[test]
+fn the_leaves_are_the_lowest_level_of_the_stored_tree() {
+    for n in [1, BLOCK_SIZE + 1, 128 * BLOCK_SIZE, 300 * BLOCK_SIZE + 9] {
+        let (data, shape, section, root) = tree_for(n);
+        let mut leaves = vec![[0u8; HASH_SIZE]; shape.leaves() as usize];
+        assert_eq!(root_and_leaves(&data, &mut leaves), Ok(root), "size {n}");
+        if shape.levels() > 0 {
+            let lowest = shape.block_position(1, 0).unwrap() as usize * BLOCK_SIZE;
+            let stored = section[lowest..].chunks(HASH_SIZE).take(leaves.len());
+            assert!(stored.eq(leaves.iter()), "size {n}");
+        }
+        let mut padded = data.clone();
+        padded.resize(n.next_multiple_of(BLOCK_SIZE), 0);
+        for (i, leaf) in leaves.iter().enumerate() {
+            let mut h = origin_crypto::Sha256::new();
+            h.update(&[0]);
+            h.update(&(i as u64).to_le_bytes());
+            h.update(&padded[i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE]);
+            assert_eq!(*leaf, h.finalize(), "size {n}, block {i}");
+            let block = &padded[i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE];
+            assert_eq!(leaf_hash(i as u64, block), *leaf, "size {n}, block {i}");
+        }
+        // One bit in the first leaf or the last, and another size, each give another root.
+        for at in [0, leaves.len() - 1] {
+            let mut changed = leaves.clone();
+            changed[at][31] ^= 1;
+            assert_ne!(root_of_leaves(n as u64, &changed), Ok(root), "size {n}");
+        }
+        let other = if n.is_multiple_of(BLOCK_SIZE) {
+            n - 1
+        } else {
+            n + 1
+        };
+        let changed = root_of_leaves(other as u64, &leaves).unwrap();
+        assert_ne!(changed, root, "size {n}");
+    }
+}
+
+#[test]
+fn a_list_of_leaves_has_one_for_each_block() {
+    let size = 3 * BLOCK_SIZE + 1;
+    let data = content(size);
+    for found in [0usize, 3, 5] {
+        let refused = Err(Error::LeafCount {
+            expected: 4,
+            found: found as u64,
+        });
+        let mut leaves = vec![[0u8; HASH_SIZE]; found];
+        assert_eq!(root_and_leaves(&data, &mut leaves), refused);
+        assert_eq!(root_of_leaves(size as u64, &leaves), refused);
+    }
+    assert_eq!(root_of_leaves(0, &[]), root(&[]), "no content, no leaves");
+    let above = root_of_leaves(MAX_CONTENT + 1, &[]);
+    assert_eq!(above, Err(Error::TooLarge), "before the leaves are counted");
 }
 
 #[test]

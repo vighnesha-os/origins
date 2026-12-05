@@ -1,5 +1,5 @@
-//! The signature block (ONBF §7.1; signature encodings S1–S3; errata O1, V1, V2): the `sigblock`
-//! stage of `VERDICT.md` §4.3. Nothing here verifies a signature (B7).
+//! The signature block (ONBF §7.1; signature encodings S1–S3; errata O1, V1, V2, EX2, EX4): the
+//! `sigblock` stage of `VERDICT.md` §4.3. Nothing here verifies a signature (B7).
 
 use crate::Refusal;
 use crate::bytes::{array, le32, range};
@@ -100,9 +100,10 @@ fn entry(raw: &[u8], item: &Item) -> Result<Entry, Refusal> {
     // B3 (errata A7, A8, A31): exactly keys 1–7. Key 8 is refused, and so is every key from 9 up,
     // 1000 and above included.
     let f = Fields::exact(item, &[1, 2, 3, 4, 5, 6, 7], "B3")?;
-    // B4 (S1, S2; reading A17; V1)
+    // B4 (S1, S2; reading A17; V1). Role 6, `origin-boot-program`, is errata EX2's, and its suite 2
+    // is EX4's.
     let role = f.req(1, "B4")?.uint().ok_or(Refusal("B4"))?;
-    rule((1..=5).contains(&role), "B4")?;
+    rule((1..=6).contains(&role), "B4")?;
     let suite = f.req(2, "B4")?.uint().ok_or(Refusal("B4"))?;
     rule(suite == if role <= 3 { 1 } else { 2 }, "B4")?;
     let key_id = f.req(3, "B4")?.bytes().ok_or(Refusal("B4"))?;

@@ -357,7 +357,13 @@ pub(crate) fn alpha_config() -> Result<Vec<String>> {
     kernel_flag_config(r#"["--cfg","origin_alpha"]"#)
 }
 
-/// The same with both of these two: the alpha's kernel in the panic boot (TASKS item 255). Only
+/// The same with `--cfg origin_late_ap`: processors that go on after the boot processor gave up on them
+/// (TASKS item 250). Only `late_ap::build` and its Clippy run use it, into `target/late-ap`.
+pub(crate) fn late_ap_config() -> Result<Vec<String>> {
+    kernel_flag_config(r#"["--cfg","origin_late_ap"]"#)
+}
+
+/// The same with the panic boot's flag and the alpha's: the alpha's kernel in the panic boot (TASKS item 255). Only
 /// `panic_boot::boot_alpha` uses it, into `target/alpha-panic`.
 pub(crate) fn alpha_panic_config() -> Result<Vec<String>> {
     kernel_flag_config(r#"["--cfg","origin_alpha","--cfg","origin_panic_boot"]"#)

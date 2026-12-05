@@ -1,22 +1,26 @@
 //! ONBF images (docs/spec/ONBF.md §4, §6.5, §7.1) written from the fuzzer's choices and
 //! sealed, and every reader of them run: the container parser, the content digest, the
-//! section digests and Merkle trees, the KRN manifest, the signature block, and the UEFI
-//! loader's verification and placement (ADR-0002).
+//! section digests and Merkle trees, the KRN and EXE manifests, an EXE's relocations, the
+//! signature block, and the UEFI loader's verification and placement (ADR-0002).
 //!
-//! [`image`] writes a KRN image (or, now and then, another profile) laid out as §4.1 requires,
+//! [`image`] writes a KRN image (or, now and then, an EXE or another profile) laid out as §4.1
+//! requires,
 //! with every digest sealed, then perhaps flips a few bytes and perhaps seals again. [`seal`]
 //! recomputes the section digests, the Merkle hash blocks and roots, and the content digest of
 //! any bytes, as far as their table can be read, so that byte-level mutations of a valid image
 //! still reach the checks behind the digests.
 
 use arbitrary::{Result, Unstructured};
-use onbf_format::{Flags, Image, Integrity, Kind, KrnManifest, ParseOptions, Section};
+use onbf_format::{
+    ExeManifest, Flags, Image, Integrity, Kind, KrnManifest, ParseOptions, Profile, Section,
+    read_relocs,
+};
 use onbf_merkle::{NoCache, Shape};
 use origin_boot_info::{KernelSegment, MAX_KERNEL_SEGMENTS};
 use origin_boot_uefi::{kernel, place, trust::STORE};
 use origin_crypto::{Sha256, Sha512};
 
-use crate::ocbor::{KrnFields, krn_manifest};
+use crate::ocbor::{ExeFields, KrnFields, exe_manifest, krn_manifest};
 
 /// `"\x89ONBF\r\n\x1a"` (§4.2).
 const MAGIC: [u8; 8] = [0x89, b'O', b'N', b'B', b'F', 0x0D, 0x0A, 0x1A];
@@ -26,9 +30,11 @@ const PAGE: usize = 4096;
 const PAGE64: u64 = 4096;
 /// `merkle_index` when there is no MERKLE section (§4.3).
 const NO_MERKLE: u32 = u32::MAX;
-/// The KRN profile's ID (§1).
+/// The KRN and EXE profiles' IDs (§1).
 const KRN: u16 = 6;
-/// Section kinds a KRN image may hold (§4.4).
+pub const EXE: u16 = 1;
+/// Section kinds a KRN image may hold (§4.4). An EXE holds the first three and MERKLE, and the
+/// others are refused in it (errata EX3).
 const MANIFEST: u32 = 0x0001;
 const SEGMENT: u32 = 0x0010;
 const RELOCS: u32 = 0x0011;
@@ -118,13 +124,17 @@ fn content(u: &mut Unstructured<'_>, len: usize) -> Result<Vec<u8>> {
 
 /// Writes an ONBF image from `u`'s choices: mostly a KRN image (§6.5) that the container
 /// parser accepts and the loader verifies in developer mode, with every digest sealed; now and
-/// then another profile, a signature block, a few flipped bytes, and the digests sealed again
+/// then an EXE image (§6.1), another profile, a signature block, a few flipped bytes, and the digests sealed again
 /// or not.
 pub fn image(u: &mut Unstructured<'_>) -> Result<Vec<u8>> {
     let profile: u16 = if u.ratio(7, 8)? {
         KRN
     } else {
-        u.int_in_range(0..=9)?
+        // An EXE in 9 of these 18. The committed seeds are kernels, which never draw this.
+        match u.int_in_range(0..=17)? {
+            p @ 0..=9 => p,
+            _ => EXE,
+        }
     };
     let mut plans = vec![Plan::plain(MANIFEST, Vec::new(), 0)];
     let mut rva = 0u64;
@@ -160,10 +170,14 @@ pub fn image(u: &mut Unstructured<'_>) -> Result<Vec<u8>> {
         rva += pages * PAGE64;
     }
     if !writable.is_empty() && u.ratio(1, 2)? {
-        plans.push(relocs(u, &writable)?);
+        plans.push(if profile == EXE && u.ratio(3, 4)? {
+            greedy_relocs(u, &writable)?
+        } else {
+            relocs(u, &writable)?
+        });
     }
     for kind in [UNWIND, DEBUG_LINK, EXPORTS] {
-        if u.ratio(1, 6)? {
+        if u.ratio(1, if profile == EXE { 32 } else { 6 })? {
             let len = u.int_in_range(1..=300)?;
             let stored = content(u, len)?;
             let integrity = if u.ratio(1, 4)? { 1 } else { 0 };
@@ -176,21 +190,28 @@ pub fn image(u: &mut Unstructured<'_>) -> Result<Vec<u8>> {
     for p in plans.iter().filter(|p| p.kind == SEGMENT) {
         build_id.update(&p.stored);
     }
-    let fields = KrnFields {
-        build_id: build_id.finalize(),
-        entry: match entry {
-            Some(e) => e,
-            None => u.arbitrary()?,
-        },
-        boot_info: if u.ratio(15, 16)? {
-            origin_boot_info::VERSION
-        } else {
-            u.arbitrary()?
-        },
-        cpu_features: if u.ratio(15, 16)? { 0 } else { u.arbitrary()? },
-        cet: (u.arbitrary()?, u.ratio(1, 16)?),
+    let build_id = build_id.finalize();
+    let entry = match entry {
+        Some(e) => e,
+        None => u.arbitrary()?,
     };
-    let manifest = krn_manifest(u, &fields)?;
+    let manifest = if profile == EXE {
+        let fields = ExeFields::arbitrary_from(u, build_id, entry, rva)?;
+        exe_manifest(u, &fields)?
+    } else {
+        let fields = KrnFields {
+            build_id,
+            entry,
+            boot_info: if u.ratio(15, 16)? {
+                origin_boot_info::VERSION
+            } else {
+                u.arbitrary()?
+            },
+            cpu_features: if u.ratio(15, 16)? { 0 } else { u.arbitrary()? },
+            cet: (u.arbitrary()?, u.ratio(1, 16)?),
+        };
+        krn_manifest(u, &fields)?
+    };
     plans[0] = Plan::plain(MANIFEST, manifest, 0);
     if u.ratio(1, 4)? {
         let m = plans.remove(0);
@@ -257,6 +278,34 @@ fn relocs(u: &mut Unstructured<'_>, writable: &[(u64, u64)]) -> Result<Plan> {
         } else {
             let bits: u64 = u.arbitrary()?;
             words.extend_from_slice(&(bits | 1).to_le_bytes());
+        }
+    }
+    Ok(Plan::plain(RELOCS, words, 0))
+}
+
+/// A RELOCS section that §6.1's greedy encoding gives for some slots of `writable`, in order: an
+/// address, then bitmaps while a slot is within their 63 words (errata A24).
+fn greedy_relocs(u: &mut Unstructured<'_>, writable: &[(u64, u64)]) -> Result<Plan> {
+    let mut slots = std::collections::BTreeSet::new();
+    for _ in 0..u.int_in_range(1..=24)? {
+        let &(rva, len) = u.choose(writable)?;
+        slots.insert(rva + 8 * u.int_in_range(0..=len / 8 - 1)?);
+    }
+    let mut words = Vec::new();
+    let mut slots = slots.into_iter().peekable();
+    while let Some(slot) = slots.next() {
+        words.extend_from_slice(&slot.to_le_bytes());
+        let mut base = slot + 8;
+        loop {
+            let mut bits = 1u64;
+            while let Some(next) = slots.next_if(|&next| next < base + 8 * 63) {
+                bits |= 2 << ((next - base) / 8);
+            }
+            if bits == 1 {
+                break;
+            }
+            words.extend_from_slice(&bits.to_le_bytes());
+            base += 8 * 63;
         }
     }
     Ok(Plan::plain(RELOCS, words, 0))
@@ -433,6 +482,8 @@ fn judge(image: &Image<'_>, bytes: &[u8], options: ParseOptions) {
         "ONBF §4.1: an accepted image holds its padded table"
     );
     let mut manifests = 0;
+    let mut segments = 0;
+    let mut once = std::collections::BTreeSet::new();
     let mut floor = 0u64;
     for i in 0..count {
         let s = image
@@ -468,9 +519,28 @@ fn judge(image: &Image<'_>, bytes: &[u8], options: ParseOptions) {
             !e.flags.has(Flags::WRITE | Flags::EXECUTE),
             "ONBF §4.3: section {i} of an accepted image is writable and executable"
         );
+        assert!(
+            !e.flags.has(Flags::MAPPABLE) || matches!(e.kind(), Kind::Segment | Kind::ImageFs),
+            "ONBF errata A21: section {i} of an accepted image is MAPPABLE and of kind {:#x}",
+            e.kind
+        );
+        assert!(
+            e.stored_size > 0 || e.content_size == 0,
+            "ONBF errata A27: section {i} of an accepted image holds content and stores none"
+        );
+        let repeats = matches!(
+            e.kind(),
+            Kind::Segment | Kind::Merkle | Kind::Payload | Kind::Firmware | Kind::Dwarf
+        );
+        assert!(
+            repeats || once.insert(e.kind),
+            "ONBF §4.4 and errata A25: section {i} of an accepted image is a second of kind {:#x}",
+            e.kind
+        );
         match e.kind() {
             Kind::Manifest => manifests += 1,
             Kind::Segment => {
+                segments += 1;
                 assert!(
                     e.mem_offset >= floor
                         && e.mem_offset.is_multiple_of(PAGE64)
@@ -490,6 +560,15 @@ fn judge(image: &Image<'_>, bytes: &[u8], options: ParseOptions) {
     assert_eq!(
         manifests, 1,
         "ONBF §4.4: an accepted image has exactly one MANIFEST"
+    );
+    let allowed = match image.header().profile {
+        Profile::Exe | Profile::Lib => 1..=16,
+        Profile::Krn => 1..=256,
+        _ => 0..=0,
+    };
+    assert!(
+        allowed.contains(&segments),
+        "ONBF §6.1 and errata A11: an accepted image has {segments} SEGMENT sections"
     );
     let h = image.header();
     match image.signature_block() {
@@ -524,7 +603,8 @@ fn judge(image: &Image<'_>, bytes: &[u8], options: ParseOptions) {
 }
 
 /// Every reader of an accepted image's parts: the content digest, each section's digest or
-/// Merkle tree (whole and block by block), the manifest, and the signature block.
+/// Merkle tree (whole and block by block), the manifest, an EXE's relocations, and the signature
+/// block.
 fn read_parts(image: &Image<'_>) {
     let _ = image.verify_content_digest(|parts| {
         let mut h = Sha512::new();
@@ -547,9 +627,99 @@ fn read_parts(image: &Image<'_>) {
     {
         let _ = manifest.check_against(image);
     }
+    if let Some(m) = image.manifest()
+        && let Ok(manifest) = ExeManifest::decode(m.stored)
+        && manifest.check_against(image).is_ok()
+    {
+        judge_exe(image, &manifest);
+        let _ = manifest.check_build_id(image, |contents| {
+            let mut h = Sha256::new();
+            for content in contents {
+                h.update(content);
+            }
+            h.finalize()
+        });
+    }
+    for s in image.sections() {
+        relocations(image, &s);
+    }
     if let Some(block) = image.signature_block() {
         let h = image.header();
         crate::signature::exercise(block, &h.content_digest, h.profile as u64);
+    }
+}
+
+/// Errata EX3's rules between an accepted EXE manifest and its image.
+fn judge_exe(image: &Image<'_>, manifest: &ExeManifest<'_>) {
+    assert_eq!(
+        image.header().profile,
+        Profile::Exe,
+        "ONBF errata EX3: an EXE manifest was accepted for another profile"
+    );
+    let mut entered = false;
+    for s in image.sections() {
+        let e = &s.entry;
+        assert!(
+            matches!(
+                e.kind(),
+                Kind::Manifest | Kind::Segment | Kind::Relocs | Kind::Merkle
+            ),
+            "ONBF errata EX3: an accepted EXE holds a section kind with no layout"
+        );
+        if e.kind() == Kind::Segment {
+            assert!(
+                e.mem_offset + e.mem_size <= manifest.image_span,
+                "ONBF errata EX3: an accepted EXE's segment ends past its span"
+            );
+            entered |= e.flags.has(Flags::READ | Flags::EXECUTE)
+                && (e.mem_offset..e.mem_offset + e.content_size).contains(&manifest.entry);
+        }
+    }
+    assert!(
+        entered,
+        "ONBF key 5: an accepted EXE's entry is not in its code's file-backed bytes"
+    );
+    let stack = manifest.stack;
+    assert!(
+        (1..=stack.reserve).contains(&stack.commit)
+            && stack.reserve <= MAX_SPAN
+            && stack.reserve.is_multiple_of(PAGE64)
+            && stack.commit.is_multiple_of(PAGE64),
+        "ONBF errata EX3: an accepted EXE's stack is not whole pages within 2 GiB"
+    );
+}
+
+/// Reads `s` as RELOCS, and judges the slots of a section the reader accepts against errata A24:
+/// multiples of 8, strictly ascending, each inside the file-backed bytes of one writable SEGMENT.
+fn relocations(image: &Image<'_>, s: &Section<'_>) {
+    let mut slots = Vec::new();
+    let Ok(count) = read_relocs(image, s, |slot| slots.push(slot)) else {
+        return;
+    };
+    assert_eq!(
+        count,
+        n64(slots.len()),
+        "ONBF errata A24: the count of slots is not how many were given"
+    );
+    assert!(
+        s.entry.kind() == Kind::Relocs && slots.is_sorted_by(|a, b| a < b),
+        "ONBF errata A24: accepted slots do not ascend"
+    );
+    for slot in slots {
+        let homes = image
+            .sections()
+            .filter(|s| {
+                let e = &s.entry;
+                e.kind() == Kind::Segment
+                    && e.flags.has(Flags::WRITE)
+                    && slot >= e.mem_offset
+                    && slot + 8 <= e.mem_offset + e.content_size
+            })
+            .count();
+        assert!(
+            slot.is_multiple_of(8) && homes == 1,
+            "ONBF errata A24: the accepted slot {slot:#x} is in no writable segment's content"
+        );
     }
 }
 

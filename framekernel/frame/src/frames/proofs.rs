@@ -8,7 +8,7 @@
 //! - *ownership:* every clear bit below `frames` is an [`owned`] frame. [`owned`] is written
 //!   here, from the allocator's documentation, not from its code: a frame lies wholly in a
 //!   region the allocator owns (`Usable`, or a kind `reclaim` took over), is not frame 0, and
-//!   holds no byte of a reserved range;
+//!   holds no byte of a reserved range, nor of one that `reclaim_except` keeps ([`kept_byte`]);
 //! - *cover:* `frames` is the end of the memory map's highest `Usable` or `LoaderReclaimable`
 //!   region, in frames ([`map_end`], also written here from the documentation of
 //!   `covered_end` and not from its code), and the bitmap holds a bit for each.
@@ -22,9 +22,10 @@
 //! **The method.** [`new_frees_exactly_the_owned_frames`] and
 //! [`new_refuses_a_bitmap_too_small`] prove that `new` establishes the invariant from any
 //! memory map `boot::summarize` accepts. Every other harness starts from **any** state that
-//! satisfies it ([`any_state`]: the bitmap's words, `next`, the reclaimed kinds and the first
-//! 2 of the 8 reserved slots are all `kani::any()`, and the other 6 are empty, as `new` leaves
-//! them), runs one method on arbitrary arguments, and proves the invariant holds after it,
+//! satisfies it ([`any_state`]: the bitmap's words, `next`, the reclaimed kinds, the first 2 of
+//! the 8 reserved slots and the first 2 of the 16 kept ones are all `kani::any()`, with 0, 1 or 2
+//! ranges kept, and the other slots are empty, as `new` leaves them), runs one method on arbitrary
+//! arguments, and proves the invariant holds after it,
 //! with the method's own postcondition. Every `&mut self` method of `FrameAllocator` is
 //! covered:
 //!
@@ -37,7 +38,9 @@
 //! | `allocate_run` | [`allocate_run_hands_out_a_free_aligned_run`] (one word) | 8 frames |
 //! | `free_run` | [`free_run_is_all_or_nothing`] (one word) | 16 frames |
 //! | `reclaim` | [`reclaim_takes_over_exactly_its_kind`] (one word; TASKS item 154) | 8 frames |
+//! | `reclaim_except` | [`reclaim_except_takes_over_all_but_what_it_keeps`] (one word), [`reclaim_except_keeps_no_more_than_it_holds`] (TASKS item 245) | 8 frames; 2 for the refusal |
 //! | `set_free` (private; called only by the above) | through each of them | |
+//! | `allocatable` (private; `&self`) | [`allocatable_names_exactly_the_owned_frames`] (TASKS item 245) | 64 frames |
 //!
 //! [`two_hand_outs_never_overlap`] (8 frames) states "no frame is handed out twice" directly.
 //!
@@ -46,20 +49,21 @@
 //! `new` is proved over at most 5 frames with a bitmap of one word. Every step has a harness
 //! over one word whose bound is at least that, so, by induction on the number of calls, the
 //! invariant holds after any sequence of `allocate`, `free`, `claim`, `allocate_run` (runs of
-//! at most 4 frames), `free_run` and `reclaim` (of any kind) on an allocator `new` built over
+//! at most 4 frames), `free_run`, `reclaim` (of any kind) and `reclaim_except` (of any kind, at
+//! most 2 kept ranges over all its calls, each of frames in use) on an allocator `new` built over
 //! a map of at most 5 frames, 3 regions and 2 reserved ranges. No sequence past 5 frames is
 //! proved. The two-word harnesses show their step across a word's boundary; `reclaim`'s has
 //! none (below). The induction also rests on each step leaving what every step's harness fixes
 //! at its start as `new` set it: the map, the reserved ranges, `frames` (which the cover check
-//! ties to the map, so it follows from it), and the bitmap's length. Each step's harness asserts
+//! ties to the map, so it follows from it), and the bitmap's length; and on each step but
+//! `reclaim_except` leaving the kept ranges. Each step's harness asserts
 //! more, right after the call: the map and the bitmap the same slices, by address and length,
-//! the reserved ranges and `frames` unchanged ([`keeps_fixed`]; `reclaim`'s its own assertion,
-//! from TASKS item 154). `new`'s harness asserts that `new` keeps the map and the bitmap it is
-//! given (TASKS item 177, from R154-B2). The controls show that each assertion catches a change
-//! of a map, a reserved slot or a bitmap that, as TASKS item 177 measured on the harnesses
-//! without it, no other check sees. `next`, `free` and `reclaimed` need no such condition: every
-//! harness's starting state draws them freely (`free` from the accounting), so any value a step
-//! leaves is one the next step's harness starts from.
+//! the reserved ranges, the kept ranges and `frames` unchanged ([`keeps_fixed`]). `new`'s harness
+//! asserts that `new` keeps the map and the bitmap it is given (TASKS item 177, from R154-B2). The
+//! controls show that each assertion catches a change of a map, a reserved slot or a bitmap that,
+//! as TASKS item 177 measured on the harnesses without it, no other check sees. `next`, `free` and
+//! `reclaimed` need no such condition: every harness's starting state draws them freely (`free`
+//! from the accounting), so any value a step leaves is one the next step's harness starts from.
 //!
 //! **`reclaim`** (TASKS item 154) is proved for any of the 17 `RegionKind` values, `Usable`
 //! among them, from any state with any set of kinds already taken over, so its refusal of a
@@ -86,9 +90,25 @@
 //! one that is absent), which `boot::summarize` accepts, and which lies within that memory; 2
 //! reserved ranges of any base and size, not necessarily frame aligned (a range of no pages
 //! stands for one that is absent, and the rest of the 8 slots are empty, as `new` leaves
-//! them); runs of at most 4 frames where a harness says so; for `reclaim`, any `RegionKind`
-//! and any set of kinds already taken over. The lengths are fixed, so that CBMC unrolls each
-//! walk no further than it runs.
+//! them); at most 2 kept ranges of any base and size, of the 16 there is room for, which is what
+//! one program's image and its page hashes take; runs of at most 4 frames where a harness says so;
+//! for `reclaim`, any `RegionKind` and any set of kinds already taken over. The lengths are fixed,
+//! so that CBMC unrolls each walk no further than it runs.
+//!
+//! **`reclaim_except`** is proved for ranges whose frames were in use, as its documentation asks
+//! of its caller. Over a range with a free frame the invariant would not hold after it: the frame
+//! would be kept and free at once. The kernel's one call names ranges inside the loader's regions,
+//! which no one has taken over yet (`origin_boot_info::check_cit_roots`).
+//!
+//! **The kept ranges and the walks** (TASKS item 245). CBMC cannot tell where a list of a drawn
+//! length ends, so it unrolls the walk over the kept ranges to the bound, for each frame a method
+//! asks `allocatable` about. `reclaim_except`'s harness with the real `allocatable` had not
+//! finished after 16 minutes, at 31 GB. So the two harnesses that take regions over put a stand-in
+//! in its place ([`FrameAllocator::any_answer`]), whose answer is Kani's own for each frame, and at
+//! the harness's frame what [`owned`] says. That covers the real one, which says what [`owned`]
+//! says at every frame: [`allocatable_names_exactly_the_owned_frames`] proves it, for any number of
+//! kept ranges up to 2. [`free_run_is_all_or_nothing`] keeps the real one, with a list of fixed
+//! length.
 //!
 //! **Not proved:** sizes past the bounds; the kernel's use of the allocator (`memory.rs`'s
 //! lock, `GlobalAlloc`, the pointer conversion and `OwnedFrame`; `early.rs`' placement of the
@@ -97,8 +117,9 @@
 //! (`nightly-2026-08-21`) for the host it runs on.
 #![forbid(unsafe_code)]
 
-use super::{BITS, FRAME, FrameAllocator, FrameError, MAX_RESERVED};
+use super::{BITS, FRAME, FrameAllocator, FrameError, MAX_KEPT, MAX_RESERVED};
 use crate::boot::summarize;
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use origin_boot_info::{MemoryRegion, RegionKind};
 
 /// Bitmap words at most: 128 frames.
@@ -107,6 +128,8 @@ const WORDS: usize = 2;
 const REGIONS: usize = 3;
 /// Reserved ranges (of `MAX_RESERVED` slots).
 const RESERVED: usize = 2;
+/// Kept ranges at most (of `MAX_KEPT` slots): those of one image.
+const KEPT: usize = 2;
 /// The memory of the harnesses whose method walks no frame by frame, in frames.
 const LARGE: u64 = WORDS as u64 * BITS;
 /// The memory of the harnesses whose method walks a range of frames (`free_run`), in frames:
@@ -129,13 +152,16 @@ const TINY: u64 = 2;
 /// The longest run the run harnesses ask for.
 const RUN: u64 = 4;
 
-/// A memory map, a bitmap of `N` words and reserved ranges, all drawn by Kani. The lengths are
-/// fixed: a map of fewer regions is one whose other slots are empty (no pages, a kind the
-/// allocator does not own), and a slot of no pages reserves nothing.
+/// A memory map, a bitmap of `N` words, reserved ranges and kept ones, all drawn by Kani. The
+/// lengths are fixed: a map of fewer regions is one whose other slots are empty (no pages, a kind
+/// the allocator does not own), and a slot of no pages reserves nothing. How many ranges are kept
+/// is drawn too.
 struct Model<const N: usize> {
     bitmap: [u64; N],
     regions: [MemoryRegion; REGIONS],
     reserved: [(u64, u64); MAX_RESERVED],
+    kept: [(u64, u64); MAX_KEPT],
+    kept_count: usize,
 }
 
 fn any_region() -> MemoryRegion {
@@ -149,7 +175,7 @@ fn any_region() -> MemoryRegion {
 
 impl<const N: usize> Model<N> {
     /// Any bitmap contents, any map `boot::summarize` accepts within `limit` frames, and any
-    /// reserved ranges in the first slots.
+    /// reserved ranges and kept ones in the first slots.
     fn any(limit: u64) -> Self {
         let regions: [MemoryRegion; REGIONS] = core::array::from_fn(|_| any_region());
         kani::assume(summarize(&regions).is_ok());
@@ -165,10 +191,16 @@ impl<const N: usize> Model<N> {
         for slot in reserved.iter_mut().take(RESERVED) {
             *slot = (kani::any(), kani::any());
         }
+        let mut kept = [(0, 0); MAX_KEPT];
+        for slot in kept.iter_mut().take(KEPT) {
+            *slot = (kani::any(), kani::any());
+        }
         Self {
             bitmap: kani::any(),
             regions,
             reserved,
+            kept,
+            kept_count: kani::any_where(|&count: &usize| count <= KEPT),
         }
     }
 }
@@ -197,9 +229,18 @@ fn clear(words: &[u64], frame: u64) -> bool {
         .is_some_and(|w| w & (1 << (frame % BITS)) == 0)
 }
 
-/// Whether the allocator owns `frame`, from its documentation: the frame lies wholly in a
-/// region of a kind it owns (`Usable`, or a kind whose bit is in `reclaimed`), it is not
-/// frame 0, and no byte of it is in a reserved range.
+/// Whether a byte of `frame` is in one of `ranges`, each `(base, pages)`.
+fn touched(ranges: &[(u64, u64)], frame: u64) -> bool {
+    let start = frame.saturating_mul(FRAME);
+    let end = start.saturating_add(FRAME);
+    ranges.iter().any(|&(base, pages)| {
+        pages != 0 && start < base.saturating_add(pages.saturating_mul(FRAME)) && base < end
+    })
+}
+
+/// Whether the allocator owns `frame` if it keeps no range, from its documentation: the frame lies
+/// wholly in a region of a kind it owns (`Usable`, or a kind whose bit is in `reclaimed`), it is
+/// not frame 0, and no byte of it is in a reserved range.
 fn owned(regions: &[MemoryRegion], reclaimed: u32, reserved: &[(u64, u64)], frame: u64) -> bool {
     let start = frame.saturating_mul(FRAME);
     let end = start.saturating_add(FRAME);
@@ -208,19 +249,37 @@ fn owned(regions: &[MemoryRegion], reclaimed: u32, reserved: &[(u64, u64)], fram
             r.kind == RegionKind::Usable as u32 || (r.kind < 32 && reclaimed & (1 << r.kind) != 0);
         kind && start >= r.base && end <= r.base.saturating_add(r.pages.saturating_mul(FRAME))
     });
-    let reserved_byte = reserved.iter().any(|&(base, pages)| {
-        pages != 0 && start < base.saturating_add(pages.saturating_mul(FRAME)) && base < end
-    });
-    frame != 0 && in_region && !reserved_byte
+    frame != 0 && in_region && !touched(reserved, frame)
 }
 
-/// [`owned`] for `a`'s own map, reclaimed kinds and reserved ranges. Only the first
-/// `RESERVED` slots are read: in every state here the others are empty, as [`new_case`]
+/// Whether a byte of `frame` is in a range `a` keeps. Every state here keeps at most `KEPT`, as
+/// [`Model::any`] draws them and each step's harness proves.
+fn kept_byte(a: &FrameAllocator<'_>, frame: u64) -> bool {
+    a.kept
+        .iter()
+        .take(KEPT)
+        .enumerate()
+        .any(|(i, &range)| i < a.kept_count && touched(&[range], frame))
+}
+
+/// Whether the two lists of kept ranges are the same. Four at a time, so that no loop runs past
+/// the unwind bound of the steps' harnesses.
+fn same_kept(a: &[(u64, u64); MAX_KEPT], b: &[(u64, u64); MAX_KEPT]) -> bool {
+    a.chunks(4).zip(b.chunks(4)).all(|(a, b)| a == b)
+}
+
+/// [`owned`] for `a`'s own map, reclaimed kinds and reserved ranges, whatever it keeps. Only the
+/// first `RESERVED` slots are read: in every state here the others are empty, as [`new_case`]
 /// proves `new` leaves them, [`Model::any`] draws them, and each step's harness proves the step
-/// keeps them ([`keeps_fixed`]). Reading all 8 would need an unwind
-/// bound of 9 in the harnesses of `new`, whose cost grows with it.
-fn owns(a: &FrameAllocator<'_>, frame: u64) -> bool {
+/// keeps them ([`keeps_fixed`]). Reading all 8 would need an unwind bound of 9 in the harnesses of
+/// `new`, whose cost grows with it.
+fn owned_by_kind(a: &FrameAllocator<'_>, frame: u64) -> bool {
     owned(a.regions, a.reclaimed, &a.reserved[..RESERVED], frame)
+}
+
+/// [`owned_by_kind`], and not kept.
+fn owns(a: &FrameAllocator<'_>, frame: u64) -> bool {
+    owned_by_kind(a, frame) && !kept_byte(a, frame)
 }
 
 /// The clear bits below `a.frames`, word by word.
@@ -232,12 +291,10 @@ fn clear_bits(a: &FrameAllocator<'_>) -> u64 {
         .sum()
 }
 
-/// Whether ownership holds at `frame` for the bits `words`, with `a`'s map, reserved ranges
-/// and reclaimed kinds.
+/// Whether ownership holds at `frame` for the bits `words`, with `a`'s map, reserved ranges,
+/// kept ranges and reclaimed kinds.
 fn owned_if_free(a: &FrameAllocator<'_>, words: &[u64], frame: u64) -> bool {
-    frame >= a.frames
-        || !clear(words, frame)
-        || owned(a.regions, a.reclaimed, &a.reserved[..RESERVED], frame)
+    frame >= a.frames || !clear(words, frame) || owns(a, frame)
 }
 
 /// FI-3's end, written from `covered_end`'s documentation and not its code: the end of the
@@ -264,6 +321,15 @@ fn words_needed(end: u64) -> u64 {
 /// Asserts the invariant: cover and accounting over the whole bitmap, and ownership at
 /// `frame`, which the harness lets Kani choose freely.
 fn check_whole(a: &FrameAllocator<'_>, frame: u64) {
+    check_counts(a);
+    kani::assert(
+        owned_if_free(a, a.bitmap, frame),
+        "ownership: every free frame is owned",
+    );
+}
+
+/// The invariant's cover and accounting, over the whole bitmap.
+fn check_counts(a: &FrameAllocator<'_>) {
     kani::assert(
         a.frames == map_end(a.regions) / FRAME && a.frames <= a.bitmap.len() as u64 * BITS,
         "cover: the bitmap holds a bit for every frame of the map",
@@ -271,10 +337,6 @@ fn check_whole(a: &FrameAllocator<'_>, frame: u64) {
     kani::assert(
         clear_bits(a) == a.free,
         "accounting: free counts the free frames",
-    );
-    kani::assert(
-        owned_if_free(a, a.bitmap, frame),
-        "ownership: every free frame is owned",
     );
 }
 
@@ -289,6 +351,8 @@ fn any_state<const N: usize>(m: &mut Model<N>, frame: u64) -> FrameAllocator<'_>
         regions: &m.regions,
         reclaimed: kani::any(),
         reserved: m.reserved,
+        kept: m.kept,
+        kept_count: m.kept_count,
         frames,
         next: kani::any(),
         free: 0,
@@ -316,12 +380,15 @@ fn unchanged(a: &FrameAllocator<'_>, before: &[u64]) -> bool {
 }
 
 /// What only `new` sets: the map, the reserved ranges, the frames the bitmap covers, and the
-/// bitmap. The induction needs the map's contents, the ranges and the bitmap's length kept, so
-/// that the next step starts from a state [`any_state`] covers (TASKS item 177; R154-B2); these
-/// are checked as the same slices, by address and length, which is more.
+/// bitmap; and the kept ranges, which only `reclaim_except` adds to. The induction needs the map's
+/// contents, the ranges and the bitmap's length kept, so that the next step starts from a state
+/// [`any_state`] covers (TASKS item 177; R154-B2); these are checked as the same slices, by address
+/// and length, which is more.
 struct Fixed<'r> {
     regions: &'r [MemoryRegion],
     reserved: [(u64, u64); MAX_RESERVED],
+    kept: [(u64, u64); MAX_KEPT],
+    kept_count: usize,
     frames: u64,
     bitmap: *const u64,
     words: usize,
@@ -332,6 +399,8 @@ fn fixed<'r>(a: &FrameAllocator<'r>) -> Fixed<'r> {
     Fixed {
         regions: a.regions,
         reserved: a.reserved,
+        kept: a.kept,
+        kept_count: a.kept_count,
         frames: a.frames,
         bitmap: a.bitmap.as_ptr(),
         words: a.bitmap.len(),
@@ -340,6 +409,15 @@ fn fixed<'r>(a: &FrameAllocator<'r>) -> Fixed<'r> {
 
 /// Asserts that a step left `a`'s [`Fixed`] fields as `before` holds them.
 fn keeps_fixed(a: &FrameAllocator<'_>, before: &Fixed<'_>) {
+    keeps_built(a, before);
+    kani::assert(
+        a.kept_count == before.kept_count && same_kept(&a.kept, &before.kept),
+        "the step keeps the kept ranges",
+    );
+}
+
+/// [`keeps_fixed`] without the kept ranges: for `reclaim_except`, the one step that adds to them.
+fn keeps_built(a: &FrameAllocator<'_>, before: &Fixed<'_>) {
     kani::assert(
         core::ptr::eq(a.regions, before.regions)
             && a.reserved == before.reserved
@@ -415,7 +493,18 @@ fn new_case<const N: usize>(limit: u64) -> NewOutcome {
                     && a.reserved[RESERVED..].iter().all(|&slot| slot == (0, 0)),
                 "new keeps the ranges it is given, and no other",
             );
-            check_whole(&a, frame);
+            // At a slot Kani chooses freely, so each slot is empty.
+            let slot = kani::any_where(|&slot: &usize| slot < MAX_KEPT);
+            kani::assert(
+                a.kept_count == 0 && a.kept[slot] == (0, 0),
+                "new keeps no range back from a later reclaim",
+            );
+            // [`check_whole`], without the kept ranges, as there are none.
+            check_counts(&a);
+            kani::assert(
+                frame >= a.frames || !clear(a.bitmap, frame) || owned_by_kind(&a, frame),
+                "ownership: every free frame is owned",
+            );
             kani::assert(a.reclaimed == 0, "nothing is reclaimed at first");
             kani::assert(
                 frame >= a.frames || clear(a.bitmap, frame) == owned(&m.regions, 0, &list, frame),
@@ -730,10 +819,15 @@ fn allocate_run_hands_out_a_free_aligned_run() {
 /// once, exactly when the run is aligned, non-empty, in the map and every frame of it owned
 /// and in use; otherwise it refuses, naming a real fault of the run, and changes nothing.
 /// (Each refusal is checked against its own fault, so a run with none must be taken back.)
+///
+/// Always with 2 kept ranges, so that the walk over them has a fixed length: one of no pages stands
+/// for one that is absent. A shorter list is left out, and differs only in what `allocatable`
+/// reads, which [`allocatable_names_exactly_the_owned_frames`] proves for each length.
 #[kani::proof]
 #[kani::unwind(18)]
 fn free_run_is_all_or_nothing() {
     let mut m = Model::<1>::any(MEDIUM);
+    m.kept_count = KEPT;
     let frame: u64 = kani::any();
     let mut a = any_state(&mut m, frame);
     let before: [u64; 1] = snapshot(&a);
@@ -795,6 +889,71 @@ fn free_run_is_all_or_nothing() {
     check_whole(&a, frame);
 }
 
+/// `allocatable`, through which alone the steps read the reserved ranges and the kept ones, names
+/// exactly the frames [`owned`] and [`kept_byte`] say the allocator owns: for any frame, over any
+/// map within 64 frames, any kinds taken over, 2 reserved ranges and 0, 1 or 2 kept ones (TASKS
+/// item 245).
+#[kani::proof]
+#[kani::unwind(10)]
+fn allocatable_names_exactly_the_owned_frames() {
+    let mut m = Model::<1>::any(BITS);
+    // `allocatable` reads no bit of the bitmap, so what is assumed of one does not matter here.
+    let a = any_state(&mut m, 0);
+    let frame: u64 = kani::any();
+    let owned = owns(&a, frame);
+    kani::cover(
+        owned && a.kept_count == KEPT,
+        "an owned frame, two ranges kept",
+    );
+    kani::cover(
+        kept_byte(&a, frame) && owned_by_kind(&a, frame),
+        "a frame that only a kept range takes out",
+    );
+    kani::assert(
+        a.allocatable(frame) == owned,
+        "allocatable names exactly the owned frames",
+    );
+}
+
+/// What [`FrameAllocator::any_answer`] answers, a bit for each frame of a one-word bitmap, and what
+/// it expects to be recorded when it is asked: the kinds taken over, and how many ranges are kept.
+static ANSWERS: AtomicU64 = AtomicU64::new(0);
+static TAKEN_THEN: AtomicU32 = AtomicU32::new(0);
+static KEPT_THEN: AtomicUsize = AtomicUsize::new(0);
+
+impl<'a> FrameAllocator<'a> {
+    /// In place of `allocatable`, in the two harnesses that take regions over: for each frame the
+    /// answer Kani drew ([`answer_as`]). It also checks when it is asked: after the kind and the
+    /// ranges to keep are recorded, as what `allocatable` answers depends on both. (A method of
+    /// this `impl`, since Kani requires a stub to have the parameters of what it replaces, `'a`
+    /// too.)
+    #[allow(dead_code, reason = "only the harnesses' `kani::stub` names it")]
+    fn any_answer(&self, frame: u64) -> bool {
+        kani::assert(
+            self.reclaimed == TAKEN_THEN.load(Ordering::Relaxed)
+                && self.kept_count == KEPT_THEN.load(Ordering::Relaxed),
+            "a kind and its kept ranges are recorded before any frame is taken over",
+        );
+        answer(frame)
+    }
+}
+
+/// [`FrameAllocator::any_answer`]'s answer for `frame`. No map here reaches past the 64 frames it
+/// has one for.
+fn answer(frame: u64) -> bool {
+    frame < BITS && ANSWERS.load(Ordering::Relaxed) & (1 << frame) != 0
+}
+
+/// Draws [`FrameAllocator::any_answer`]'s answers: `owned` at `frame`, and any at all at every
+/// other frame. So what is proved at `frame` holds whatever the allocator owns elsewhere, and by
+/// however many ranges.
+fn answer_as(owned: bool, frame: u64, taken: u32, kept: usize) {
+    ANSWERS.store(kani::any(), Ordering::Relaxed);
+    TAKEN_THEN.store(taken, Ordering::Relaxed);
+    KEPT_THEN.store(kept, Ordering::Relaxed);
+    kani::assume(answer(frame) == owned);
+}
+
 /// Any `RegionKind`, `Usable` among them: each of its 17 values.
 fn any_kind() -> RegionKind {
     let kind = RegionKind::from_raw(kani::any());
@@ -802,41 +961,44 @@ fn any_kind() -> RegionKind {
     kind.unwrap_or(RegionKind::Usable)
 }
 
-/// `reclaim` of any kind, from any valid state over 8 frames with any set of kinds already
-/// taken over (TASKS item 154). `Usable`, or a kind already taken over, returns 0 and changes
-/// nothing (F-1). Any other kind is recorded as taken over; no frame is marked used; exactly the
-/// owned frames of the kind that were in use are freed, checked at a frame Kani chooses freely;
-/// and the return is how many it freed, so frames of the kind past the bitmap count for nothing
-/// (R143-11).
-#[kani::proof]
-#[kani::unwind(10)]
-fn reclaim_takes_over_exactly_its_kind() {
-    let mut m = Model::<1>::any(SMALL);
-    let frame: u64 = kani::any();
-    let mut a = any_state(&mut m, frame);
-    let before: [u64; 1] = snapshot(&a);
-    let free = a.free;
-    let reclaimed = a.reclaimed;
-    let (regions, reserved, frames, next) = (a.regions, a.reserved, a.frames, a.next);
-    let kind = any_kind();
+/// What [`took_over`] compares a reclaim with: the state before it.
+struct Before<'r> {
+    words: [u64; 1],
+    free: u64,
+    reclaimed: u32,
+    fixed: Fixed<'r>,
+}
+
+impl<'r> Before<'r> {
+    fn of(a: &FrameAllocator<'r>) -> Self {
+        Self {
+            words: snapshot(a),
+            free: a.free,
+            reclaimed: a.reclaimed,
+            fixed: fixed(a),
+        }
+    }
+}
+
+/// What a reclaim of `kind` that returned `added` must have done, with the ranges `a` keeps now
+/// (TASKS item 154). `Usable`, or a kind already taken over, returns 0 and changes nothing (F-1).
+/// Any other kind is recorded as taken over; no frame is marked used; exactly the owned frames of
+/// the kind that were in use are freed, checked at a frame Kani chooses freely; and the return is
+/// how many it freed, so frames of the kind past the bitmap count for nothing (R143-11).
+fn took_over(
+    a: &FrameAllocator<'_>,
+    before: &Before<'_>,
+    kind: RegionKind,
+    added: u64,
+    frame: u64,
+) {
     // Every `RegionKind` is below 32, so its bit is in `reclaimed`.
     let raw = kind as u32;
-    let first = raw != RegionKind::Usable as u32 && reclaimed & (1 << raw) == 0;
+    let first = raw != RegionKind::Usable as u32 && before.reclaimed & (1 << raw) == 0;
     let past = a
         .regions
         .iter()
         .any(|r| r.kind == raw && r.pages != 0 && r.base + r.pages * FRAME > a.frames * FRAME);
-    let added = a.reclaim(kind);
-    // The fields only `new` sets stay as they were, so the next step starts from a state of the
-    // same map, ranges and size (the induction's premise; R154-B1, B2).
-    kani::assert(
-        core::ptr::eq(a.regions, regions)
-            && a.reserved == reserved
-            && a.frames == frames
-            && a.next == next
-            && a.bitmap.len() == 1,
-        "reclaim changes nothing but the bitmap, the free count and the kinds taken over",
-    );
     if first {
         kani::cover(added > 0, "some frame is reclaimed");
         kani::cover(
@@ -844,36 +1006,33 @@ fn reclaim_takes_over_exactly_its_kind() {
             "a region of the kind past the bitmap, beside frames it frees",
         );
         kani::assert(
-            a.reclaimed == reclaimed | 1 << raw,
+            a.reclaimed == before.reclaimed | 1 << raw,
             "reclaim takes over its kind",
         );
         kani::assert(
             a.bitmap
                 .iter()
-                .zip(before.iter())
+                .zip(before.words.iter())
                 .all(|(after, was)| after & !was == 0),
             "reclaim marks no frame used",
         );
         kani::assert(
-            a.free == free + added,
+            a.free == before.free + added,
             "reclaim counts exactly the frames it frees",
         );
         // At the frame Kani chooses: it became free exactly if it was in use, lies inside the
         // bitmap and wholly in a region of the kind, and is owned once the kind is taken over.
         let start = frame.saturating_mul(FRAME);
-        let of_kind = regions.iter().any(|r| {
+        let of_kind = a.regions.iter().any(|r| {
             r.kind == raw
                 && start >= r.base
                 && start.saturating_add(FRAME)
                     <= r.base.saturating_add(r.pages.saturating_mul(FRAME))
         });
-        let became = clear(a.bitmap, frame) && !clear(&before, frame);
+        let became = clear(a.bitmap, frame) && !clear(&before.words, frame);
         kani::assert(
             became
-                == (frame < frames
-                    && !clear(&before, frame)
-                    && of_kind
-                    && owned(regions, a.reclaimed, &reserved[..RESERVED], frame)),
+                == (frame < a.frames && !clear(&before.words, frame) && of_kind && owns(a, frame)),
             "reclaim frees exactly the owned frames of its kind that were in use",
         );
     } else {
@@ -882,11 +1041,137 @@ fn reclaim_takes_over_exactly_its_kind() {
             "a kind already taken over is refused",
         );
         kani::assert(
-            added == 0 && unchanged(&a, &before) && a.free == free && a.reclaimed == reclaimed,
+            added == 0
+                && unchanged(a, &before.words)
+                && a.free == before.free
+                && a.reclaimed == before.reclaimed,
             "Usable or a kind already taken over changes nothing",
         );
     }
-    check_whole(&a, frame);
+    check_whole(a, frame);
+}
+
+/// `reclaim` of any kind, from any valid state over 8 frames with any set of kinds already taken
+/// over and any ranges kept (TASKS item 154): what [`took_over`] says, and the fields only `new`
+/// and `reclaim_except` set stay as they were, so the next step starts from a state of the same
+/// map, ranges and size (the induction's premise; R154-B1, B2). `allocatable` is
+/// [`FrameAllocator::any_answer`] here.
+#[kani::proof]
+#[kani::unwind(10)]
+#[kani::stub(FrameAllocator::allocatable, FrameAllocator::any_answer)]
+fn reclaim_takes_over_exactly_its_kind() {
+    let mut m = Model::<1>::any(SMALL);
+    let frame: u64 = kani::any();
+    let mut a = any_state(&mut m, frame);
+    let before = Before::of(&a);
+    let next = a.next;
+    let kind = any_kind();
+    let taken = before.reclaimed | 1 << kind as u32;
+    let owned = owned(a.regions, taken, &a.reserved[..RESERVED], frame) && !kept_byte(&a, frame);
+    answer_as(owned, frame, taken, a.kept_count);
+    let added = a.reclaim(kind);
+    keeps_fixed(&a, &before.fixed);
+    kani::assert(
+        a.next == next,
+        "reclaim leaves where the next search starts",
+    );
+    took_over(&a, &before, kind, added, frame);
+}
+
+/// `reclaim_except` of any kind with 0, 1 or 2 ranges of any base and size, whose frames were in
+/// use, from any valid state over 8 frames, at most 2 ranges kept in all (TASKS item 245): a kind
+/// it takes over adds its ranges to the kept ones and frees what [`took_over`] says, so no frame
+/// of a kept range; any other kind keeps nothing new. `keeps` then names exactly the frames of the
+/// kept ranges. `allocatable` is [`FrameAllocator::any_answer`] here.
+#[kani::proof]
+#[kani::unwind(10)]
+#[kani::stub(FrameAllocator::allocatable, FrameAllocator::any_answer)]
+fn reclaim_except_takes_over_all_but_what_it_keeps() {
+    let mut m = Model::<1>::any(SMALL);
+    let frame: u64 = kani::any();
+    let mut a = any_state(&mut m, frame);
+    let before = Before::of(&a);
+    let next = a.next;
+    let kind = any_kind();
+    let keep: [(u64, u64); KEPT] = [(kani::any(), kani::any()), (kani::any(), kani::any())];
+    let more = kani::any_where(|&n: &usize| n <= KEPT - before.fixed.kept_count);
+    // What the caller promises: every frame of the ranges is in use.
+    kani::assume(!touched(&keep[..more], frame) || !clear(&before.words, frame));
+    let takes = kind != RegionKind::Usable && before.reclaimed & (1 << kind as u32) == 0;
+    let taken = before.reclaimed | 1 << kind as u32;
+    let owned = owned(a.regions, taken, &a.reserved[..RESERVED], frame)
+        && !kept_byte(&a, frame)
+        && !touched(&keep[..more], frame);
+    answer_as(owned, frame, taken, a.kept_count + more);
+    let added = a.reclaim_except(kind, keep.into_iter().take(more));
+    keeps_built(&a, &before.fixed);
+    kani::assert(
+        a.next == next,
+        "reclaim leaves where the next search starts",
+    );
+    let mut expected = before.fixed.kept;
+    if takes {
+        for (slot, range) in expected
+            .iter_mut()
+            .skip(before.fixed.kept_count)
+            .zip(&keep[..more])
+        {
+            *slot = *range;
+        }
+    }
+    kani::assert(
+        a.kept_count == before.fixed.kept_count + if takes { more } else { 0 }
+            && same_kept(&a.kept, &expected),
+        "reclaim_except keeps its ranges too, if it takes over the kind",
+    );
+    kani::cover(
+        takes && added > 0 && touched(&keep[..more], frame),
+        "a range kept, beside frames that are freed",
+    );
+    took_over(&a, &before, kind, added, frame);
+    kani::assert(
+        frame >= a.frames || a.keeps(frame * FRAME, 1) == kept_byte(&a, frame),
+        "keeps names exactly the frames of the kept ranges",
+    );
+}
+
+/// `reclaim_except` given more ranges than there is room for takes nothing over and keeps nothing,
+/// with 15 of the 16 slots used and two ranges asked for (TASKS item 245).
+///
+/// The map is one fixed frame of loader memory, so that the planted fault that goes on to the walk
+/// has only that frame to walk: over any map of 2 frames that control took 37 minutes and 12.9 GB.
+/// So the refusal over other maps is left out. It comes before the map is read, and the host test
+/// `more_ranges_than_can_be_kept_take_nothing_over` has it over a map of several regions.
+#[kani::proof]
+#[kani::unwind(18)]
+fn reclaim_except_keeps_no_more_than_it_holds() {
+    let mut m = Model::<1>::any(TINY);
+    m.regions = [1, 0, 0].map(|pages| MemoryRegion {
+        base: FRAME,
+        pages,
+        kind: RegionKind::LoaderReclaimable as u32,
+        reserved: 0,
+    });
+    m.kept_count = MAX_KEPT - 1;
+    let mut a = any_state(&mut m, 0);
+    let before = Before::of(&a);
+    let kind = any_kind();
+    let keep: [(u64, u64); KEPT] = [(kani::any(), kani::any()), (kani::any(), kani::any())];
+    let added = a.reclaim_except(kind, keep);
+    kani::cover(
+        kind == RegionKind::LoaderReclaimable
+            && before.reclaimed & (1 << kind as u32) == 0
+            && !clear(&before.words, 1),
+        "a frame it would have taken over",
+    );
+    kani::assert(
+        added == 0
+            && unchanged(&a, &before.words)
+            && a.free == before.free
+            && a.reclaimed == before.reclaimed,
+        "with too many ranges nothing is taken over",
+    );
+    keeps_fixed(&a, &before.fixed);
 }
 
 /// One hand-out drawn by Kani: `allocate`, `allocate_run` of up to 4 frames, or `claim`.
@@ -908,10 +1193,14 @@ fn hand_out(a: &mut FrameAllocator<'_>) -> Option<(u64, u64)> {
 
 /// From any valid state over 8 frames, two hand-outs with no free between them never share
 /// a frame: no frame is handed out twice.
+///
+/// No range is kept here. A kept one only lets `claim` refuse more: the steps' own harnesses, which
+/// the same property follows from, draw them.
 #[kani::proof]
 #[kani::unwind(10)]
 fn two_hand_outs_never_overlap() {
     let mut m = Model::<1>::any(SMALL);
+    m.kept_count = 0;
     let frame: u64 = kani::any();
     let mut a = any_state(&mut m, frame);
     let (Some((x, n)), Some((y, k))) = (hand_out(&mut a), hand_out(&mut a)) else {

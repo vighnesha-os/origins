@@ -4,7 +4,7 @@ One row for each statement of CLAUDE.md in §70 and §71. The columns and their 
 
 | ID | Requirement | Kind | Scope | Owner | State | Implementation | Acceptance | Evidence | Env | Review | Limitations | Decided by |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| S70-01 | Create native developer tools for: Building `.ose`. | build | both/hw | 37 | not-started | - | - | - | - | none | - | - |
+| S70-01 | Create native developer tools for: Building `.ose`. | build | both/hw | 37 | partial | developer-tools/onbf-pack | A developer builds a `.ose` from a program's source with the released tools, and ORIGINS runs it. | file:developer-tools/onbf-pack/src/tests/exe.rs, file:developer-tools/onbf-pack/tests/rustc_program.rs | host | agent | `onbf-pack exe` makes a `.ose` from the linker's output, and `onbf-pack sign-program` signs it (TASKS item 238). No released tool builds a program from its source, and nothing loads one. | - |
 | S70-02 | Create native developer tools for: Packaging `.oapp`. | build | both/hw | 37 | not-started | - | - | - | - | none | - | - |
 | S70-03 | Create native developer tools for: Creating `.osi`. | build | both/hw | 37 | not-started | - | - | - | - | none | - | - |
 | S70-04 | Create native developer tools for: Signing `.od`. | build | both/hw | 37 | not-started | - | - | - | - | none | - | - |

@@ -23,11 +23,15 @@
 # `cargo xtask onbf-nversion` fails on any disagreement that no cause covers, or that more than one
 # covers, and on any listed cause that no longer occurs. Each cause stays until its fix, or the
 # owner's ruling, is applied; then it goes. The triage behind each cause is in TASKS.md's item 164.
+#
+# Settled, and gone from the list: D164-4, D164-6 and D164-7 with TASKS item 191, and D164-5 and
+# D164-8 to D164-12 with items 182, 189 and 190.
 
 # Each cause's class is the coordinating session's, from the first side's author's answers
 # (2026-11-28). A stage-placement cause is an `ambiguity`: where its rule binds is the owner's.
 
-# Reading A5: the first side takes `build_id` without checking it against the SEGMENTs.
+# Reading A5: the first side takes a KRN's `build_id` without checking it against the SEGMENTs. An
+# EXE's it checks (errata EX5).
 D164-1 ambiguity manifest ok X1
 # P5 and R4: relocation slots that go back. Errata A24 (owner item 400) decided that P5 binds
 # readers; the first side takes it in an item of its own.
@@ -35,21 +39,3 @@ D164-2 ambiguity relocs ok R4
 # P7 and R5: RELR that is not the greedy encoding. Errata A24 (owner item 400) decided that P7
 # binds readers; the first side takes it in an item of its own.
 D164-3 ambiguity relocs ok R5
-# V1 and B4: a non-empty `chain`. Stage placement: the first implementation refuses it where it
-# verifies a block, not where it parses one; where V1 binds is reading A28.
-D164-5 ambiguity sigblock ok B4-chain
-# §6.1's "1–16 SEGMENT sections" and T2: an EXE or LIB with none, which the first side accepts.
-# A defect there, with an item of its own.
-D164-8 first-side structure ok T2-count
-# Reading A11: a KRN with no SEGMENT. Stage placement: both sides refuse the image, the first at a
-# later stage, and `result` agrees; A11's stage is the owner's.
-D164-9 ambiguity structure ok T2-krn
-# Reading A25: more than one section of a kind the reading limits to one.
-D164-10 ambiguity structure ok T3
-# Reading A21: a MAPPABLE section other than SEGMENT and IMAGE_FS.
-D164-11 ambiguity structure ok E4
-# Signature encodings S3, key 1, and VERDICT B5: a statement's profile that is not one of §1's,
-# which the first side accepts where it reads a block. Stage placement: the first implementation
-# refuses it only where it binds a block to its image, by S3's equality with the header's profile,
-# and never in a bare block; where the range binds is reading A30.
-D164-12 ambiguity sigblock ok B5-profile

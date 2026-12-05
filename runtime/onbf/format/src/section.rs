@@ -85,7 +85,7 @@ pub enum Kind {
     /// One DWARF section of a detached symbol file (SYM only; errata G1). The SYM
     /// manifest's `dwarf_sections` key names which DWARF section each one is.
     Dwarf,
-    /// A kind this version does not know. Allowed only without REQUIRED.
+    /// A kind this version does not know. No image may hold one (errata C13).
     Unknown(u32),
 }
 
@@ -118,6 +118,37 @@ impl Kind {
             0x00F1 => Self::DebugLink,
             0x00F2 => Self::Dwarf,
             other => Self::Unknown(other),
+        }
+    }
+
+    /// Whether an EXE may hold this kind today: the kinds whose bytes are defined (errata EX3).
+    const fn defined_for_exe(self) -> bool {
+        matches!(
+            self,
+            Self::Manifest | Self::Segment | Self::Relocs | Self::Merkle
+        )
+    }
+
+    /// One bit for each kind a table may hold once at most (errata A25), and 0 for the kinds that
+    /// may repeat. MANIFEST is not here: a table holds exactly one, which the parser counts.
+    pub(crate) const fn single(self) -> u16 {
+        match self {
+            Self::Strings => 1 << 0,
+            Self::Resources => 1 << 1,
+            Self::Relocs => 1 << 2,
+            Self::Imports => 1 << 3,
+            Self::Exports => 1 << 4,
+            Self::Tls => 1 << 5,
+            Self::Unwind => 1 << 6,
+            Self::ImageFs => 1 << 7,
+            Self::DebugLink => 1 << 8,
+            Self::Manifest
+            | Self::Segment
+            | Self::Merkle
+            | Self::Payload
+            | Self::Firmware
+            | Self::Dwarf
+            | Self::Unknown(_) => 0,
         }
     }
 
@@ -262,19 +293,27 @@ impl SectionEntry {
             ));
         }
         let mappable = flags.has(Flags::MAPPABLE);
-        // Errata G1: symbol files are never mapped.
-        if k == Kind::Dwarf && mappable {
-            return Err(SectionError::MappableNotAllowed);
-        }
 
         // Kind against profile. Unknown kinds are rejected whether or not REQUIRED is set
         // (errata C13, owner decision; §4.4 permits this, since skipping is only a MAY).
         match k.profiles() {
             None => return Err(SectionError::UnknownKind(kind)),
+            // Errata EX3 names EXPORTS among the kinds that are "not supported" in an EXE, though
+            // §4.4 does not give it to that profile at all.
+            Some(_) if profile == Profile::Exe && k == Kind::Exports => {
+                return Err(SectionError::KindNotSupported(kind));
+            }
             Some(allowed) if allowed & profile.bit() == 0 => {
                 return Err(SectionError::KindNotAllowedInProfile(kind));
             }
+            Some(_) if profile == Profile::Exe && !k.defined_for_exe() => {
+                return Err(SectionError::KindNotSupported(kind));
+            }
             Some(_) => {}
+        }
+        // Errata A21: a SEGMENT must be MAPPABLE, an IMAGE_FS may be, and nothing else may.
+        if mappable && !matches!(k, Kind::Segment | Kind::ImageFs) {
+            return Err(SectionError::MappableNotAllowed);
         }
         // Errata G5 (owner decision): every v1 section must be understood, so REQUIRED is
         // set on every section, which gives the bit one encoding.
@@ -306,6 +345,10 @@ impl SectionEntry {
         if (content_size == 0 && !is_segment) || (is_segment && mem_size == 0) {
             return Err(SectionError::EmptySection);
         }
+        // Errata A27: compressed content is at least one frame, so it stores at least one byte.
+        if compression == Compression::Zstd && stored_size == 0 {
+            return Err(SectionError::EmptySection);
+        }
 
         // Integrity.
         let integrity = match integrity {
@@ -317,11 +360,10 @@ impl SectionEntry {
         };
         let raw_integrity = integrity as u8;
         let allowed = match integrity {
-            // A MAPPABLE section uses integrity 1 or 3 (errata C8), so hash blocks are never
-            // mapped.
-            Integrity::MerkleHashBlocks => k == Kind::Merkle && !mappable,
+            Integrity::MerkleHashBlocks => k == Kind::Merkle,
             _ if k == Kind::Merkle => false,
             Integrity::CoveredByParent => nested,
+            // A MAPPABLE section uses integrity 1 or 3 (errata C8).
             Integrity::Sha256 => !mappable,
             Integrity::Merkle => k != Kind::Manifest,
         };

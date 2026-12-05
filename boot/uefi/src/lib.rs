@@ -1,7 +1,8 @@
 //! Origin OS UEFI boot loader, M1 step 2 (CLAUDE.md §19; ADR-0002, Proposed).
 //!
 //! The loader validates the system table, reads `\EFI\ORIGIN\KERNEL.ONBF` from its own
-//! volume, verifies it completely (ADR-0002 B2), places it in memory with its relocations,
+//! volume, verifies it completely (ADR-0002 B2), reads and verifies the first program's image
+//! beside it if there is one (Amendment 8), places the kernel in memory with its relocations,
 //! fills in the boot info, exits boot services and enters the Framekernel.
 //!
 //! The library holds the UEFI definitions and every step that can be unit-tested on the
@@ -16,10 +17,13 @@ pub mod bench;
 pub mod console;
 #[cfg(any(test, origin_bench))]
 pub mod fch;
+pub mod file;
 pub mod framebuffer;
+pub mod image;
 pub mod kernel;
 pub mod memmap;
 pub mod place;
+pub mod program;
 pub mod protocols;
 pub mod spcr;
 #[cfg(any(test, origin_stack_measure))]

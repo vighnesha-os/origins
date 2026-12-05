@@ -27,6 +27,8 @@
 //!   the item closed. Only `sched.rs`, which defines `finish`, may name it. The kernel's own
 //!   `thread_exit` system call (`syscall.rs`'s method of that name) is not the framework's, and
 //!   is not matched: only `cpu::thread_exit` as a path or in a `use … cpu::{…}` group is.
+//! - **Names that nothing else has** ([`IDENTIFIERS`]): those that give a process the screen, and those
+//!   that make an object of a verified image, map one, or enter a page of one.
 //!
 //! It reads tokens (`lex`), so a name in a comment or a string does not count. It is the
 //! source-level form of two rules whose run-time form is the per-call pin; it shows nothing
@@ -68,8 +70,12 @@ const PROOF_PROCESS_FILES: &[(&str, &str)] = &[
         "the memory-object proofs run the assembly script interpreter",
     ),
     (
-        "framekernel/src/ipc_proof/display.rs",
-        "the display proof's holders are assembly proof programs, and the kernel's end of a channel to one is a process that never runs",
+        "framekernel/src/ipc_proof/ready.rs",
+        "the kernel's end of a channel to a program of the display proof's or the sealed-image proof's is a process that never runs",
+    ),
+    (
+        "framekernel/src/ipc_proof/sealed_image.rs",
+        "the owner of the sealed-image proof's ordinary memory object, which never runs",
     ),
     (
         "framekernel/src/ipc_proof/directory.rs",
@@ -121,45 +127,112 @@ const THREAD_EXIT_FILES: &[(&str, &str)] = &[(
     "`sched::finish`, every kernel thread's end, counts the thread as ending before its signal and then calls it (TASKS item 79)",
 )];
 
-/// The kernel files that may name `lend_display`, which gives a process the screen, and why. A
-/// program that has it sees and draws the whole of it, so nobody but a boot proof is given it until
-/// the compositor's threat model names a holder (ADR-0021 G2, G4; TASKS item 239).
-const LEND_DISPLAY_FILES: &[(&str, &str)] = &[
-    (
-        "framekernel/src/display.rs",
-        "defines it, and describes who may be lent the display",
-    ),
-    (
-        "framekernel/src/ipc_proof/display.rs",
-        "the display proof lends it to its own programs, one after another",
-    ),
-    (
-        "framekernel/src/ipc_proof/display/unreached.rs",
-        "the panic boot's part on the display's way back, in no other build, asks that it be refused",
-    ),
-    (
-        "framekernel/src/frame_proof.rs",
-        "the first-frame proof lends it to the carried program that draws on it",
-    ),
+/// An identifier that nothing else in the kernel has, so that it counts wherever it stands.
+struct Identifier {
+    name: &'static str,
+    /// What it does, for the message.
+    does: &'static str,
+    /// The kernel files that may name it, and why.
+    files: &'static [(&'static str, &'static str)],
+}
+
+/// The file that serves the first touch of a page of a sealed image.
+const SERVES_TOUCHES: &str = "framekernel/src/sealed.rs";
+
+/// The identifiers that only listed kernel files may use.
+///
+/// - **The display's two** (ADR-0021 G1, G2, G4; TASKS item 239). A program that has the display sees
+///   and draws the whole of it, so nobody but a boot proof is lent it until the compositor's threat model
+///   names a holder. Whoever maps it says whether it is still lent to that process, so one file does,
+///   with the loan it has.
+/// - **The sealed images' five** (ADR-0005 K5, K6; TASKS item 244). Nobody but a boot proof has an
+///   object of a verified image until the Loader Service exists (TASKS item 247). The image checked
+///   against another list of hashes is that proof's alone. `memory_map` asks the Code Integrity Table
+///   before it maps one, and the first touch compares a page before it is marked right or entered, so
+///   each of those is one file's.
+const IDENTIFIERS: &[Identifier] = &[
+    Identifier {
+        name: "lend_display",
+        does: "gives a process the whole screen (ADR-0021 G2, G4)",
+        files: &[
+            (
+                "framekernel/src/display.rs",
+                "defines it, and describes who may be lent the display",
+            ),
+            (
+                "framekernel/src/ipc_proof/display.rs",
+                "the display proof lends it to its own programs, one after another",
+            ),
+            (
+                "framekernel/src/ipc_proof/display/unreached.rs",
+                "the panic boot's part on the display's way back, in no other build, asks that it be refused",
+            ),
+            (
+                "framekernel/src/frame_proof.rs",
+                "the first-frame proof lends it to the carried program that draws on it",
+            ),
+        ],
+    },
+    Identifier {
+        name: "map_display",
+        does: "puts the screen into a process's space whoever has it (ADR-0021 G1)",
+        files: &[(
+            "framekernel/src/memory_object.rs",
+            "`memory_map` of the display's object, which asks whether its loan is open",
+        )],
+    },
+    Identifier {
+        name: "of_sealed_image",
+        does: "makes a memory object of a verified image (ADR-0005 K5)",
+        files: &[
+            ("framekernel/src/memory_object.rs", "defines it"),
+            (
+                "framekernel/src/ipc_proof/sealed_image.rs",
+                "the sealed-image proof gives one to its own programs",
+            ),
+        ],
+    },
+    Identifier {
+        name: "with_page_hashes",
+        does: "makes an image that is checked against a list of hashes its caller names (ADR-0005 K6)",
+        files: &[(
+            "framekernel/src/ipc_proof/sealed_image.rs",
+            "the sealed-image proof's images: two whose pages are not what their hashes say, one of them not in the table, and two of which no page was compared",
+        )],
+    },
+    Identifier {
+        name: "map_sealed",
+        does: "maps a verified image, executable if its caller says so (ADR-0005 K5, K6)",
+        files: &[(
+            "framekernel/src/memory_object.rs",
+            "`memory_map` of an image's object, which asks the rules and with them the Code Integrity Table",
+        )],
+    },
+    Identifier {
+        name: "enter_sealed",
+        does: "enters a page of a verified image (ADR-0005 K6)",
+        files: &[(
+            SERVES_TOUCHES,
+            "the first touch of the page, once it was compared with its hash",
+        )],
+    },
+    Identifier {
+        name: "mark_right",
+        does: "says that a page of a verified image is what its hash says (ADR-0005 K6)",
+        files: &[(
+            SERVES_TOUCHES,
+            "the first touch of the page, which compared it",
+        )],
+    },
+    Identifier {
+        name: "mark_wrong",
+        does: "says that a page of a verified image is not what its hash says, for the rest of the boot (ADR-0005 K6)",
+        files: &[(
+            SERVES_TOUCHES,
+            "the first touch of the page, which compared it",
+        )],
+    },
 ];
-
-/// The kernel file that may name the framework's `map_display`, which puts the screen into a process's
-/// space, and why. Whoever calls it says whether the display is still lent to that process, so it is one
-/// file that does, with the loan it has ([`LEND_DISPLAY_FILES`] holds who makes one).
-const MAP_DISPLAY_FILES: &[(&str, &str)] = &[(
-    "framekernel/src/memory_object.rs",
-    "`memory_map` of the display's object, which asks whether its loan is open",
-)];
-
-/// Whether `tokens` name `map_display`: the identifier anywhere, since nothing else has it.
-fn names_map_display(tokens: &[Token<'_>]) -> bool {
-    tokens.iter().any(|token| token.is_ident("map_display"))
-}
-
-/// Whether `tokens` name `lend_display`: the identifier anywhere, since nothing else has it.
-fn names_lend_display(tokens: &[Token<'_>]) -> bool {
-    tokens.iter().any(|token| token.is_ident("lend_display"))
-}
 
 /// Whether `tokens` name the framework's `thread_exit`: `cpu::thread_exit` as a path, or
 /// `thread_exit` among the items of a `use … cpu::{…}` group at any depth.
@@ -235,17 +308,22 @@ fn names_call_numbers(tokens: &[Token<'_>]) -> bool {
     })
 }
 
+/// Whether `tokens` name `name`: the identifier anywhere, for a name that nothing else has.
+fn names(tokens: &[Token<'_>], name: &str) -> bool {
+    tokens.iter().any(|token| token.is_ident(name))
+}
+
 /// What is wrong with `files` (repository path to text) against `listed`: a file that names
-/// what `names` finds and is not listed, and a listed file that does not name it or is gone.
+/// what `is_named` finds and is not listed, and a listed file that does not name it or is gone.
 pub(crate) fn problems(
     what: &str,
     files: &BTreeMap<String, String>,
     listed: &[(&str, &str)],
-    names: fn(&[Token<'_>]) -> bool,
+    is_named: impl Fn(&[Token<'_>]) -> bool,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for (path, text) in files {
-        let named = names(&lex::tokens(text));
+        let named = is_named(&lex::tokens(text));
         let on_list = listed.iter().any(|(file, _)| file == path);
         if named && !on_list {
             problems.push(format!("{path} names {what} and is not on the list"));
@@ -315,18 +393,14 @@ pub(crate) fn gate() -> Result {
         THREAD_EXIT_FILES,
         names_thread_exit,
     ));
-    found.extend(problems(
-        "`lend_display`, which gives a process the whole screen (ADR-0021 G2, G4)",
-        &kernel,
-        LEND_DISPLAY_FILES,
-        names_lend_display,
-    ));
-    found.extend(problems(
-        "`map_display`, which puts the screen into a process's space whoever has it (ADR-0021 G1)",
-        &kernel,
-        MAP_DISPLAY_FILES,
-        names_map_display,
-    ));
+    for &Identifier { name, does, files } in IDENTIFIERS {
+        found.extend(problems(
+            &format!("`{name}`, which {does}"),
+            &kernel,
+            files,
+            |tokens| names(tokens, name),
+        ));
+    }
     found.extend(problems(
         "`origin_abi::syscall`, the private call numbers (CLAUDE.md §42; ADR-0011 L3)",
         &ring3,
@@ -341,13 +415,16 @@ pub(crate) fn gate() -> Result {
         ));
     }
     println!(
-        "xtask: names gate: the proof-process constructors are named in {} kernel files, each listed with its reason, and in none of the other {}; the framework's raw `write_frame` in {}, listed, and in no other; its `cpu::thread_exit` in {}, listed, and in no other; `lend_display` in {} and the framework's `map_display` in {}, listed, and in no other; the call numbers in {} ring-3 file, listed, and in none of the other {}",
+        "xtask: names gate: the proof-process constructors are named in {} kernel files, each listed with its reason, and in none of the other {}; the framework's raw `write_frame` in {}, listed, and in no other; its `cpu::thread_exit` in {}, listed, and in no other; {}, each in the files listed for it and in no other; the call numbers in {} ring-3 file, listed, and in none of the other {}",
         PROOF_PROCESS_FILES.len(),
         kernel.len() - PROOF_PROCESS_FILES.len(),
         RAW_WRITE_FILES.len(),
         THREAD_EXIT_FILES.len(),
-        LEND_DISPLAY_FILES.len(),
-        MAP_DISPLAY_FILES.len(),
+        IDENTIFIERS
+            .iter()
+            .map(|one| format!("`{}` in {}", one.name, one.files.len()))
+            .collect::<Vec<_>>()
+            .join(", "),
         CALL_NUMBER_FILES.len(),
         ring3.len() - CALL_NUMBER_FILES.len()
     );

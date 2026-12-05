@@ -198,6 +198,8 @@ fn the_start_record_is_the_same() {
     assert_eq!(generated::StartRole::SelfThread.raw(), role::SELF_THREAD);
     assert_eq!(generated::StartRole::Directory.raw(), role::DIRECTORY);
     assert_eq!(generated::StartRole::Display.raw(), role::DISPLAY);
+    assert_eq!(generated::StartRole::Image.raw(), role::IMAGE);
+    assert_eq!(generated::StartRole::from_raw(8), None);
     assert_eq!(
         generated::StartRole::from_raw(4),
         None,
@@ -358,6 +360,18 @@ fn memory_objects_are_the_same() {
     assert!(!generated::MapRequest::accepts_param_size(
         map_request::SIZE + 8
     ));
+}
+
+/// A sealed image's handle (ADR-0005 K5): what it needs to read and to run the image, and nothing
+/// that changes it or passes it on.
+#[test]
+fn a_sealed_image_s_rights_are_the_same() {
+    use origin_abi::rights;
+    assert_eq!(generated::SEALED_IMAGE_RIGHTS.bits(), rights::SEALED_IMAGE);
+    assert_eq!(
+        rights::SEALED_IMAGE,
+        rights::READ | rights::MAP | rights::EXECUTE
+    );
 }
 
 /// The display (ADR-0021 G1, G3; ADR-0005 Amendment 12): its handle's rights, what `display_info`

@@ -15,6 +15,12 @@
 
 #[cfg(any(test, origin_bench))]
 pub mod bench;
+mod cit;
+
+pub use cit::{
+    CitArrayError, CitRoot, CitRootError, CitRootKind, MAX_CIT_ROOTS, MAX_PROGRAM_IMAGE,
+    PAGE_HASH_LEN, Pages, check_cit_roots, cit_root_array, own_memory,
+};
 
 /// `"ORIGBOOT"` as a little-endian `u64`.
 pub const MAGIC: u64 = u64::from_le_bytes(*b"ORIGBOOT");
@@ -462,6 +468,11 @@ pub struct BootInfo {
     /// The I/O-port UART the firmware's SPCR names, which the kernel writes to from its first
     /// line, or [`EarlyUart::NONE`] (0.8; ADR-0010 Amendment 3, decision item 317).
     pub early_uart: EarlyUart,
+    /// Physical address of a `[CitRoot; cit_root_count]`, or 0 if there are none (0.9; ADR-0002
+    /// Amendment 8, F4): the images the loader has verified for the kernel's Code Integrity Table.
+    pub cit_roots: u64,
+    /// Number of entries at `cit_roots`, at most [`MAX_CIT_ROOTS`].
+    pub cit_root_count: u64,
 }
 
 /// The seed for the kernel's generator: the first bytes of the area [`BootInfo::boot_seed`]
@@ -477,31 +488,40 @@ pub const BOOT_SECRET_LEN: u64 = BOOT_SEED_LEN + BOOT_STACK_VALUE_LEN;
 /// [`BOOT_SECRET_LEN`] bytes that lie inside one region of kind [`RegionKind::BootInfo`] and
 /// clear of the header at physical address `info_addr`, of the region array and of the kernel
 /// segment array. Anything else is no area: the kernel reads and overwrites those bytes, so it
-/// must know they are the loader's to give and nothing else's.
+/// must know they are the loader's to give and nothing else's. The array of Code Integrity Table
+/// entries is kept clear of the area from its own side ([`cit_root_array`]).
 pub fn boot_seed(info: &BootInfo, info_addr: u64, regions: &[MemoryRegion]) -> Option<u64> {
     let seed = info.boot_seed;
     let end = seed.checked_add(BOOT_SECRET_LEN)?;
     if seed == 0 {
         return None;
     }
-    let inside = regions.iter().any(|r| {
+    (inside(regions, RegionKind::BootInfo, seed, end)
+        && clear_of_arrays(info, info_addr, seed, end))
+    .then_some(seed)
+}
+
+/// Whether the bytes from `start` to `end` lie inside one region of `kind`.
+fn inside(regions: &[MemoryRegion], kind: RegionKind, start: u64, end: u64) -> bool {
+    regions.iter().any(|r| {
         let region_end = r.base.saturating_add(r.pages.saturating_mul(4096));
-        RegionKind::from_raw(r.kind) == Some(RegionKind::BootInfo)
-            && r.base <= seed
-            && end <= region_end
-    });
-    let clear_of = |base: u64, bytes: u64| end <= base || base.saturating_add(bytes) <= seed;
+        RegionKind::from_raw(r.kind) == Some(kind) && r.base <= start && end <= region_end
+    })
+}
+
+/// Whether the bytes from `start` to `end` share none with the header at physical address
+/// `info_addr`, the region array and the kernel segment array.
+fn clear_of_arrays(info: &BootInfo, info_addr: u64, start: u64, end: u64) -> bool {
+    let clear_of = |base: u64, bytes: u64| end <= base || base.saturating_add(bytes) <= start;
     let header = core::mem::size_of::<BootInfo>() as u64;
     let region = core::mem::size_of::<MemoryRegion>() as u64;
     let segment = core::mem::size_of::<KernelSegment>() as u64;
-    (inside
-        && clear_of(info_addr, header)
+    clear_of(info_addr, header)
         && clear_of(info.regions, info.region_count.saturating_mul(region))
         && clear_of(
             info.kernel_segments,
             info.kernel_segment_count.saturating_mul(segment),
-        ))
-    .then_some(seed)
+        )
 }
 
 // The ABI layout; a change here is a boot-info major version change.
@@ -540,7 +560,9 @@ const _: () = {
     assert!(offset_of!(EarlyUart, clock_hz) == 8);
     assert!(offset_of!(EarlyUart, reserved) == 12);
     assert!(size_of::<EarlyUart>() == 16);
-    assert!(size_of::<BootInfo>() == 200);
+    assert!(offset_of!(BootInfo, cit_roots) == 200);
+    assert!(offset_of!(BootInfo, cit_root_count) == 208);
+    assert!(size_of::<BootInfo>() == 216);
     assert!(size_of::<KernelSegment>() == 24);
 };
 
@@ -630,7 +652,7 @@ pub const MAX_REGIONS: u64 = 4096;
 mod tests {
     use super::*;
 
-    fn sample() -> BootInfo {
+    pub(crate) fn sample() -> BootInfo {
         BootInfo {
             magic: MAGIC,
             version_major: VERSION.0,
@@ -653,6 +675,8 @@ mod tests {
             framebuffer: Framebuffer::NONE,
             boot_seed: 0,
             early_uart: EarlyUart::NONE,
+            cit_roots: 0,
+            cit_root_count: 0,
         }
     }
 
@@ -790,12 +814,12 @@ mod tests {
 
     #[test]
     fn version_comes_from_origin_version_toml() {
-        assert_eq!(VERSION, (0, 8));
+        assert_eq!(VERSION, (0, 9));
     }
 
     #[test]
     fn a_boot_seed_is_taken_only_from_inside_the_boot_info_region() {
-        // The header at 0x8000, 200 bytes; three regions at 0x8110; one segment at 0x8200; the
+        // The header at 0x8000, 216 bytes; three regions at 0x8120; one segment at 0x8200; the
         // boot-info region is the two pages from 0x8000.
         let region = |base, pages, kind: RegionKind| MemoryRegion {
             base,
@@ -809,7 +833,7 @@ mod tests {
             region(0xA000, 16, RegionKind::KernelStack),
         ];
         let mut info = sample();
-        info.regions = 0x8110;
+        info.regions = 0x8120;
         info.region_count = 3;
         info.kernel_segments = 0x8200;
         info.kernel_segment_count = 1;
@@ -843,19 +867,19 @@ mod tests {
         );
         // Clear of the header, the region array and the segment array.
         assert_eq!(at(0x8000), None, "on the header");
-        assert_eq!(at(0x80C7), None, "the header's last byte");
+        assert_eq!(at(0x80D7), None, "the header's last byte");
         assert_eq!(
-            at(0x80C8),
-            Some(0x80C8),
+            at(0x80D8),
+            Some(0x80D8),
             "right after the header, up to the region array"
         );
         assert_eq!(
-            at(0x80C9),
+            at(0x80D9),
             None,
             "its last byte is the region array's first"
         );
-        assert_eq!(at(0x8110 + 71), None, "the region array's last byte");
-        assert_eq!(at(0x8110 + 72), Some(0x8158));
+        assert_eq!(at(0x8120 + 71), None, "the region array's last byte");
+        assert_eq!(at(0x8120 + 72), Some(0x8168));
         assert_eq!(at(0x8200 - 72), Some(0x81B8), "up to the segment array");
         assert_eq!(
             at(0x8200 - 71),
@@ -876,16 +900,27 @@ mod tests {
         assert_eq!(boot_seed(&info, 0x8000, &others), None);
     }
 
-    /// TASKS item 84's control R84-5: a kernel of boot info 0.8 refuses a loader of 0.7, whose
-    /// header is 16 bytes shorter and has no `early_uart`.
+    /// TASKS item 84's control R84-5: a kernel refuses a loader of 0.7, whose header has no
+    /// `early_uart`.
     #[test]
     fn boot_info_0_7_is_refused() {
+        older_is_refused(7, 184);
+    }
+
+    /// A kernel of boot info 0.9 refuses a loader of 0.8, whose header is 16 bytes shorter and has
+    /// no Code Integrity Table entries (TASKS item 245).
+    #[test]
+    fn boot_info_0_8_is_refused() {
+        older_is_refused(8, 200);
+    }
+
+    fn older_is_refused(minor: u16, size: u32) {
         let mut b = sample();
-        b.version_minor = 7;
-        assert_eq!(b.check(), Err(BootInfoError::Version(0, 7)));
+        b.version_minor = minor;
+        assert_eq!(b.check(), Err(BootInfoError::Version(0, minor)));
         let mut b = sample();
-        b.size = 184;
-        assert_eq!(b.check(), Err(BootInfoError::TooSmall(184)));
+        b.size = size;
+        assert_eq!(b.check(), Err(BootInfoError::TooSmall(size)));
     }
 
     /// The SPCR's UART as the loader hands it (TASKS item 84): every field is checked, and only

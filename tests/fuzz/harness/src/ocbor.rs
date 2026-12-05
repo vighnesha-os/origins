@@ -3,12 +3,13 @@
 //! [`item`] writes one item: mostly the forms OCBOR-1 accepts, and sometimes one it refuses (a
 //! float, a tag, an indefinite length, a head longer than the shortest, keys out of order or
 //! repeated, nesting past the limit, a length past the end), so that each refusal is reached.
-//! [`krn_manifest`] writes the KRN manifest's map (`docs/spec/ONBF-manifest-keys.md`), with
-//! fields the caller chooses, so that the decoder's checks behind the shape are reached.
+//! [`krn_manifest`] and [`exe_manifest`] write a KRN's and an EXE's manifest map
+//! (`docs/spec/ONBF-manifest-keys.md`), with fields the caller chooses, so that the decoders'
+//! checks behind the shape are reached.
 
 use arbitrary::{Result, Unstructured};
-use onbf_format::KrnManifest;
 use onbf_format::ocbor::{self, Cursor};
+use onbf_format::{ExeManifest, KrnManifest};
 
 /// OCBOR-1's nesting limit (ONBF §5).
 const DEPTH: u32 = 16;
@@ -258,6 +259,117 @@ pub fn krn_manifest(u: &mut Unstructured<'_>, fields: &KrnFields) -> Result<Vec<
     Ok(out)
 }
 
+/// The fields of an EXE manifest (ONBF §6.1; errata EX3; `onbf_format::ExeManifest`).
+#[derive(Clone, Copy, Debug)]
+pub struct ExeFields {
+    /// SHA-256 of the SEGMENT contents in table order (key 1).
+    pub build_id: [u8; 32],
+    /// Required processor features (key 3).
+    pub cpu_features: u64,
+    /// `cet.shstk` and `cet.ibt` (key 4).
+    pub cet: (bool, bool),
+    /// The entry point's RVA (key 5).
+    pub entry: u64,
+    /// The userspace ABI (key 6).
+    pub abi: (u16, u16),
+    /// The address space the image takes (key 7).
+    pub image_span: u64,
+    /// The first thread's stack: reserved and committed bytes (key 8).
+    pub stack: (u64, u64),
+}
+
+impl ExeFields {
+    /// Fields `u` chooses for an image whose segments end at `end`: mostly those the decoder and
+    /// the image's checks accept.
+    pub fn arbitrary_from(
+        u: &mut Unstructured<'_>,
+        build_id: [u8; 32],
+        entry: u64,
+        end: u64,
+    ) -> Result<Self> {
+        // Pages, and now and then anything.
+        let mut size = |least: u64, most: u64| -> Result<u64> {
+            if u.ratio(31, 32)? {
+                Ok(4096 * u.int_in_range(least..=most)?)
+            } else {
+                u.arbitrary()
+            }
+        };
+        let end = end / 4096;
+        let image_span = size(end, end + 4)?;
+        let commit = size(1, 16)?;
+        let reserve = size(commit / 4096 % 17, 1 << 19)?;
+        Ok(Self {
+            build_id,
+            cpu_features: if u.ratio(15, 16)? { 0 } else { u.arbitrary()? },
+            cet: (u.arbitrary()?, u.ratio(1, 32)?),
+            entry,
+            abi: u.arbitrary()?,
+            image_span,
+            stack: (reserve, commit),
+        })
+    }
+}
+
+/// Writes an EXE manifest with `fields`, spoilt now and then as [`krn_manifest`] spoils its own;
+/// an unknown key may be one of those that are not supported yet (9 to 11).
+pub fn exe_manifest(u: &mut Unstructured<'_>, fields: &ExeFields) -> Result<Vec<u8>> {
+    // The key whose value is replaced, or left out with it, if any.
+    let spoil = if u.ratio(1, 6)? {
+        Some(u.int_in_range(0..=8u64)?)
+    } else {
+        None
+    };
+    let leave_out = u.ratio(1, 16)?;
+    let mut keys: Vec<u64> = (0..=8)
+        .filter(|&k| !leave_out || Some(k) != spoil)
+        .collect();
+    if u.ratio(1, 16)? {
+        keys.push(u.int_in_range(9..=25)?);
+    }
+    if u.ratio(1, 8)? {
+        keys.push(u.int_in_range(1000..=1200)?);
+    }
+    let mut out = Vec::new();
+    head(&mut out, 5, count(keys.len()));
+    for key in keys {
+        uint(&mut out, key);
+        if Some(key) == spoil {
+            item(u, &mut out, 1)?;
+            continue;
+        }
+        match key {
+            0 => uint(&mut out, 1),
+            1 => bytes(&mut out, &fields.build_id),
+            2 => toolchain(u, &mut out)?,
+            3 => uint(&mut out, fields.cpu_features),
+            4 => {
+                head(&mut out, 5, 2);
+                uint(&mut out, 0);
+                out.push(if fields.cet.0 { 0xF5 } else { 0xF4 });
+                uint(&mut out, 1);
+                out.push(if fields.cet.1 { 0xF5 } else { 0xF4 });
+            }
+            5 => uint(&mut out, fields.entry),
+            6 => {
+                head(&mut out, 4, 2);
+                uint(&mut out, u64::from(fields.abi.0));
+                uint(&mut out, u64::from(fields.abi.1));
+            }
+            7 => uint(&mut out, fields.image_span),
+            8 => {
+                head(&mut out, 5, 2);
+                uint(&mut out, 0);
+                uint(&mut out, fields.stack.0);
+                uint(&mut out, 1);
+                uint(&mut out, fields.stack.1);
+            }
+            _ => item(u, &mut out, 1)?,
+        }
+    }
+    Ok(out)
+}
+
 /// The `toolchain` map (key 2): `rustc`, its commit as 40 lowercase hexadecimal digits, `llvm`
 /// and the flags' digest.
 fn toolchain(u: &mut Unstructured<'_>, out: &mut Vec<u8>) -> Result<()> {
@@ -308,11 +420,16 @@ pub fn exercise(bytes: &[u8]) {
             }
         }
     }
-    let _ = KrnManifest::decode(bytes);
+    let krn = KrnManifest::decode(bytes).is_ok();
+    let exe = ExeManifest::decode(bytes).is_ok();
+    assert!(
+        !(krn && exe),
+        "ONBF errata EX3: one manifest was accepted as a kernel's and as a program's"
+    );
 }
 
 /// The document the `ocbor_built` target writes from `data`'s choices, half of the time a KRN
-/// manifest, if the writer finishes. ONBF's N-version corpus (TASKS item 164) exports it too.
+/// manifest and a sixth of it an EXE's, if the writer finishes. ONBF's N-version corpus (TASKS item 164) exports it too.
 pub fn written(data: &[u8]) -> Option<Vec<u8>> {
     let mut u = Unstructured::new(data);
     let mut doc = Vec::new();
@@ -320,13 +437,20 @@ pub fn written(data: &[u8]) -> Option<Vec<u8>> {
         Ok(true) => KrnFields::arbitrary_from(&mut u)
             .and_then(|fields| krn_manifest(&mut u, &fields))
             .map(|m| doc = m),
-        _ => item(&mut u, &mut doc, 0),
+        _ => match u.ratio(1, 3) {
+            Ok(true) => u
+                .arbitrary()
+                .and_then(|(id, entry)| ExeFields::arbitrary_from(&mut u, id, entry, 4096))
+                .and_then(|fields| exe_manifest(&mut u, &fields))
+                .map(|m| doc = m),
+            _ => item(&mut u, &mut doc, 0),
+        },
     };
     finished.is_ok().then_some(doc)
 }
 
-/// The `ocbor_built` target: a document written from `data`'s choices, half of the time a KRN
-/// manifest, then every reader of it.
+/// The `ocbor_built` target: a document written from `data`'s choices ([`written`]), then every
+/// reader of it.
 pub fn built(data: &[u8]) {
     if let Some(doc) = written(data) {
         exercise(&doc);

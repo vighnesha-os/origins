@@ -1,11 +1,11 @@
 //! The kernel's address space once it is live, behind a lock, so pages can be mapped or
 //! remapped later: firmware tables the kernel reads (ACPI), the kernel stacks in their region
-//! (`stack`, ADR-0004 Amendment 1, A2), the guard pages of the boot processor's interrupt
-//! stacks and the AP start-up trampoline.
+//! (`stack`, ADR-0004 Amendment 1, A2) and the guard pages of the boot processor's interrupt
+//! stacks. Beside it are the tables that other processors start on ([`make_start_up_space`]).
 //!
 //! Every change that removes access is followed by a TLB shootdown (`tlb`) once the lock is
 //! released, so no processor keeps the old translation; changes that only add access need
-//! none. Kernel-half mappings are global; the identity pages of the AP trampoline are not.
+//! none. Kernel-half mappings are global; the start-up slots' pages are not.
 //! Nothing here splits a page of the direct map after boot.
 
 use alloc::vec::Vec;
@@ -77,6 +77,8 @@ struct KernelSpace {
     memory_map: &'static [MemoryRegion],
     /// Device registers handed out so far.
     claims: Claims,
+    /// The tables that other processors start on, once [`make_start_up_space`] has made them.
+    start_up: Option<AddressSpace>,
 }
 
 static KERNEL_SPACE: SpinLock<Option<KernelSpace>> = SpinLock::new(None);
@@ -126,15 +128,21 @@ pub fn direct_map_leaves() -> Option<(LeafSizes, LeafSizes)> {
     Some((now, boot))
 }
 
-/// Whether the kernel's own tables still have the entries [`kernel_half`] gave everyone.
+/// Whether the kernel's own tables still have the entries [`kernel_half`] gave everyone, and the
+/// tables other processors start on too, if they were made.
 pub fn kernel_half_unchanged() -> bool {
     let Some(fixed) = kernel_half() else {
         return false;
     };
     crate::cpu::without_interrupts(|| {
         let guard = KERNEL_SPACE.lock();
-        let live = guard.as_ref().and_then(|k| k.space.upper_half(&k.tables));
-        live.is_some_and(|live| same_kernel_half(&live, fixed))
+        guard.as_ref().is_some_and(|k| {
+            core::iter::once(&k.space).chain(&k.start_up).all(|space| {
+                space
+                    .upper_half(&k.tables)
+                    .is_some_and(|half| same_kernel_half(&half, fixed))
+            })
+        })
     })
 }
 
@@ -165,6 +173,7 @@ pub unsafe fn install(
             tables,
             memory_map,
             claims: Claims::new(),
+            start_up: None,
         });
     })
 }
@@ -234,8 +243,7 @@ pub unsafe fn map_user(virt: u64, phys: u64, access: Access) -> Result<(), MapEr
 /// # Safety
 ///
 /// `virt` must be a page nothing relies on being mapped: the kernel's code, its data, a live
-/// stack or any Rust object must not lie there. (A mapping this code made is removed through
-/// its token instead: [`IdentityMapping::unmap`].)
+/// stack or any Rust object must not lie there.
 pub unsafe fn unmap(virt: u64) -> Result<u64, MapError> {
     let phys = crate::cpu::without_interrupts(|| {
         let mut guard = KERNEL_SPACE.lock();
@@ -784,35 +792,116 @@ pub fn leaf_census() -> Option<LeafCensus> {
     })
 }
 
-/// The identity mapping of one low page (the AP trampoline's): removing it is the only thing
-/// the holder can do with it.
-#[must_use]
-#[derive(Debug)]
-pub(crate) struct IdentityMapping {
-    virt: u64,
+/// The end of the lower half of an address space.
+const LOWER_HALF_END: u64 = 1 << 47;
+
+/// The page tables that other processors start on, as [`make_start_up_space`] made them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StartUpSpace {
+    /// Its PML4, below 4 GiB: 32-bit code loads it.
+    pub(crate) root: u64,
+    /// How many tables it has that the kernel's own does not.
+    pub(crate) tables: usize,
+    /// Whether its lower half maps each code page to be read and executed, each data page to be
+    /// read and written, and nothing else, all of it for the kernel alone; its upper half is
+    /// the kernel's; and there the code pages can be read and nothing more.
+    pub(crate) sound: bool,
 }
 
-impl IdentityMapping {
-    /// Removes the mapping; once this returns, no processor's TLB holds it.
-    pub(crate) fn unmap(self) -> Result<u64, MapError> {
-        // SAFETY: `self.virt` is the identity page `map_identity` mapped for this token,
-        // used only by the AP trampoline, which has finished: nothing relies on it now.
-        unsafe { unmap(self.virt) }
-    }
-}
-
-/// Maps the 4 KiB page at physical `page` at its identity address (the lower half) with
-/// `access`: only for the AP trampoline, which runs there while paging comes on. Safe: a
-/// kernel mapping creates no access for safe code, and what it maps is removed through the
-/// returned token.
-pub(crate) fn map_identity(page: u64, access: Access) -> Result<IdentityMapping, MapError> {
+/// Makes the page tables that other processors start on, once (ADR-0008 C7; TASKS item 250): the
+/// kernel half, shared as every process shares it, and in the lower half the start-up slots alone,
+/// each at its physical address, where a processor runs as it turns paging on. `code_pages` are the
+/// slots' code pages; each one's data page follows it.
+///
+/// The tables stay for as long as the machine runs, so a processor that comes late still finds its
+/// slot mapped, and the kernel's own tables never have a page in the lower half (ADR-0004 H1). A
+/// processor leaves them as its first act in the kernel ([`leave_start_up_space`]).
+///
+/// The code pages are complete when this is called, and nothing can write them afterwards: each goes
+/// read-only in the direct map, on every processor, before it is executable anywhere (decision item 120).
+/// Safe: a mapping creates no access for safe code, and the pages are the slots' alone.
+pub(crate) fn make_start_up_space(code_pages: &[u64]) -> Result<StartUpSpace, &'static str> {
+    let half = kernel_half().ok_or("the kernel half is not complete")?;
     crate::cpu::without_interrupts(|| {
         let mut guard = KERNEL_SPACE.lock();
-        let k = guard.as_mut().ok_or(MapError::OutOfMemory)?;
-        k.space
-            .map(&mut k.tables, page, page, Attributes::kernel(access))?;
-        Ok(IdentityMapping { virt: page })
+        let k = guard.as_mut().ok_or("no kernel address space")?;
+        for &code in code_pages {
+            // Below 2 MiB the direct map has 4 KiB pages alone: it does not map page 0.
+            k.space
+                .protect(&mut k.tables, crate::phys::to_virt(code), Access::Read)
+                .map_err(|_| "cannot make a start-up slot's code read-only in the direct map")?;
+        }
+        Ok::<(), &'static str>(())
+    })?;
+    crate::tlb::shootdown_all();
+    crate::cpu::without_interrupts(|| {
+        let mut guard = KERNEL_SPACE.lock();
+        let k = guard.as_mut().ok_or("no kernel address space")?;
+        if k.start_up.is_some() {
+            return Err("the start-up tables are made already");
+        }
+        let before = k.tables.used();
+        let mut space =
+            AddressSpace::new(&mut k.tables).map_err(|_| "no table for the start-up tables")?;
+        space
+            .set_upper_half(&k.tables, half)
+            .map_err(|_| "cannot share the kernel half with the start-up tables")?;
+        for &code in code_pages {
+            for (page, access) in [
+                (code, Access::ReadExecute),
+                (code + PAGE, Access::ReadWrite),
+            ] {
+                space
+                    .map(&mut k.tables, page, page, Attributes::kernel(access))
+                    .map_err(|_| "cannot map a start-up slot")?;
+            }
+        }
+        // Read back, rather than taken from what was asked for.
+        let held = |page: u64, writable: bool, executable: bool| {
+            space.translate(&k.tables, page).is_some_and(|t| {
+                t.phys == page
+                    && t.writable == writable
+                    && t.executable == executable
+                    && !t.user
+                    && !t.global
+            })
+        };
+        let read_only = |page: u64| {
+            space
+                .translate(&k.tables, crate::phys::to_virt(page))
+                .is_some_and(|t| t.phys == page && !t.writable && !t.executable && !t.user)
+        };
+        let only = LeafSizes {
+            small: 2 * code_pages.len() as u64,
+            ..LeafSizes::default()
+        };
+        let sound = code_pages.iter().all(|&code| {
+            held(code, false, true) && read_only(code) && held(code + PAGE, true, false)
+        }) && space.leaf_sizes(&k.tables, 0, LOWER_HALF_END) == only
+            && space
+                .upper_half(&k.tables)
+                .is_some_and(|own| same_kernel_half(&own, half));
+        let made = StartUpSpace {
+            root: space.root(),
+            tables: k.tables.used() - before,
+            sound,
+        };
+        k.start_up = Some(space);
+        Ok(made)
     })
+}
+
+/// Takes this processor from the start-up tables to the kernel's own: its first act in the kernel,
+/// before it has anything of the kernel's to lose. It also drops what it cached of its slot.
+///
+/// # Safety
+///
+/// On a processor that has just come from the trampoline, runs code and a stack in the kernel half,
+/// and needs nothing more of its slot's identity pages.
+pub(crate) unsafe fn leave_start_up_space() {
+    // SAFETY: the kernel's own tables are complete and live for ever (`install`, which ran before any
+    // processor was started), and the kernel half the caller runs in is the same in both.
+    unsafe { crate::cpu::load_cr3(kernel_root()) };
 }
 
 /// Whether `virt` is mapped in the live address space.

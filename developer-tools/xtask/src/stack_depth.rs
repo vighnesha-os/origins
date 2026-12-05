@@ -4,7 +4,7 @@
 //!
 //! Two figures, the coordinating session's rulings Q1 to Q5:
 //! - **The paint** (the loader's `stackdepth` module): the measurement build paints the promised
-//!   stack at entry, and at the end of each of six phases says how deep the stack was written
+//!   stack at entry, and at the end of each of seven phases says how deep the stack was written
 //!   since the last paint: Origin's frames, the firmware's (OVMF's here) inside every service the
 //!   loader called, and the firmware's timer interrupt. A calibration on a known 64 KiB array
 //!   comes first, the positive control.
@@ -69,7 +69,10 @@ const BOOTS: usize = 3;
 /// that the loader takes the AMD branch and scans the DSDT, as on the rented board.
 const RENTED_CPU: &str = crate::CPU_IDENTITIES[1].0;
 
-/// Every line's start, and the six phases' and the summary's.
+/// The phases the loader ends with a line each (`Phase` in the loader's `stackdepth` module).
+const PHASES: usize = 7;
+
+/// Every line's start, and the phases' and the summary's.
 const LINE: &str = "origin-boot: stack measure: ";
 const CALIBRATION: &str = "origin-boot: stack measure: calibration: ";
 const SUMMARY: &str = "origin-boot: stack measure: deepest before the call: ";
@@ -205,8 +208,8 @@ struct Boot {
     label: &'static str,
     /// How far below the calibration array its scan found the deepest change.
     calibration_below: u64,
-    /// The six phases' depths, P1 first.
-    phases: [Depth; 6],
+    /// The phases' depths, P1 first.
+    phases: [Depth; PHASES],
 }
 
 /// The boots measured so far in this run, for the table at its end.
@@ -235,7 +238,7 @@ fn read_boot(label: &'static str, texts: &[&str]) -> Result<Boot> {
         .rsplit_once(": ")
         .and_then(|(_, tail)| tail.split(' ').next()?.parse::<u64>().ok())
         .ok_or_else(|| format!("the calibration's line cannot be read: {calibration}"))?;
-    let mut phases = [Depth::Above(0); 6];
+    let mut phases = [Depth::Above(0); PHASES];
     for (i, phase) in phases.iter_mut().enumerate() {
         let start = format!("{LINE}P{} ", i + 1);
         let rest = find(&start).ok_or_else(|| format!("no line for phase P{}", i + 1))?;
@@ -245,6 +248,12 @@ fn read_boot(label: &'static str, texts: &[&str]) -> Result<Boot> {
             .ok_or_else(|| format!("P{}'s line cannot be read: {rest}", i + 1))?;
         *phase = Depth::parse(text)
             .ok_or_else(|| format!("P{}'s depth cannot be read: {text}", i + 1))?;
+    }
+    // A phase this does not know would be left out of the deepest depth, and nothing would say so.
+    if find(&format!("{LINE}P{} ", PHASES + 1)).is_some() {
+        return Err(format!(
+            "the loader measured more than the {PHASES} phases read here"
+        ));
     }
     find(SUMMARY).ok_or("no summary line")?;
     Ok(Boot {
@@ -311,7 +320,7 @@ fn scenarios() -> [(Scenario, Kernel); 4] {
         built: None,
         label,
         loader,
-        markers: vec![format!("{LINE}P6 "), SUMMARY.to_string()],
+        markers: vec![format!("{LINE}P{PHASES} "), SUMMARY.to_string()],
         failures: qemu_boot_failures(),
         check: Some(check),
         stderr: vec![],
@@ -877,7 +886,7 @@ fn report(boots: &[Boot], chains: &[(bool, Chain)]) -> Vec<String> {
             these.len(),
             range(&|b: &Boot| b.calibration_below)
         );
-        for p in 0..6 {
+        for p in 0..PHASES {
             let kinds: HashSet<&str> = these
                 .iter()
                 .map(|b| match b.phases[p] {
@@ -969,10 +978,11 @@ mod tests {
         let com1 = "origin-boot: stack measure: calibration: a 65536-byte array whose lowest word is 66000 bytes below the entry RSP; the scan found 66016 bytes of the 131072 UEFI promises: 16 bytes below the array, within the 512 allowed\r\n\
 origin-boot: stack measure: P1 reading the kernel: 3000 bytes of the 131072 UEFI promises\n\
 origin-boot: stack measure: P2 verifying it: 30000 bytes of the 131072 UEFI promises\n\
-origin-boot: stack measure: P3 placing it and starting the generator: no deeper than 900 bytes (the paint's end)\n\
-origin-boot: stack measure: P4 the allocations and the framebuffer: 4000 bytes of the 131072 UEFI promises\n\
-origin-boot: stack measure: P5 the page tables and the table walks: 9000 bytes of the 131072 UEFI promises\n";
-        let com2 = "X\norigin-boot: stack measure: P6 the last lines, the last map and the mark, to the call: 5000 bytes of the 131072 UEFI promises\norigin-boot: stack measure: deepest before the call: P2, 30000 bytes of the 131072 UEFI promises\n";
+origin-boot: stack measure: P3 the first program: 29000 bytes of the 131072 UEFI promises\n\
+origin-boot: stack measure: P4 placing it and starting the generator: no deeper than 900 bytes (the paint's end)\n\
+origin-boot: stack measure: P5 the allocations and the framebuffer: 4000 bytes of the 131072 UEFI promises\n\
+origin-boot: stack measure: P6 the page tables and the table walks: 9000 bytes of the 131072 UEFI promises\n";
+        let com2 = "X\norigin-boot: stack measure: P7 the last lines, the last map and the mark, to the call: 5000 bytes of the 131072 UEFI promises\norigin-boot: stack measure: deepest before the call: P2, 30000 bytes of the 131072 UEFI promises\n";
         let boot = read_boot(NORMAL, &[com1, com2]).expect("a boot");
         assert_eq!(boot.calibration_below, 16);
         assert_eq!(
@@ -980,6 +990,7 @@ origin-boot: stack measure: P5 the page tables and the table walks: 9000 bytes o
             [
                 Depth::Bytes(3000),
                 Depth::Bytes(30000),
+                Depth::Bytes(29000),
                 Depth::Above(900),
                 Depth::Bytes(4000),
                 Depth::Bytes(9000),
@@ -1005,7 +1016,11 @@ origin-boot: stack measure: P5 the page tables and the table walks: 9000 bytes o
             ],
         )
         .unwrap_err();
-        assert!(err.contains("P6"), "{err}");
+        assert!(err.contains("P7"), "{err}");
+        // And one more than is read here.
+        let more = format!("{com2}{LINE}P8 another: 1 bytes of the 131072 UEFI promises\n");
+        let err = read_boot(NORMAL, &[com1, &more]).unwrap_err();
+        assert!(err.contains("more than the 7 phases"), "{err}");
     }
 
     #[test]
@@ -1140,6 +1155,7 @@ origin-boot: stack measure: P5 the page tables and the table walks: 9000 bytes o
             phases: [
                 Depth::Bytes(3000),
                 Depth::Bytes(p2),
+                Depth::Bytes(29000),
                 Depth::Above(900),
                 Depth::Bytes(4000),
                 Depth::Bytes(9000),
@@ -1154,7 +1170,7 @@ origin-boot: stack measure: P5 the page tables and the table walks: 9000 bytes o
             lines[1]
         );
         assert!(
-            lines[1].contains("P2 30000-32768; P3 <=900"),
+            lines[1].contains("P2 30000-32768; P3 29000; P4 <=900"),
             "{}",
             lines[1]
         );

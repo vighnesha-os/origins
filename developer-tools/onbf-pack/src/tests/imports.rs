@@ -25,7 +25,7 @@ const fn glob_dat(index: u64) -> u64 {
 /// A program that imports `origin_kernel_b` (symbol 1) and `origin_kernel_a` (symbol 2), with a
 /// slot for each in its RELRO page at 0x3000, a relative relocation beside them, and a
 /// `DT_NEEDED` that names the library. Its tables are at 0x5000.
-fn program(edit: impl FnOnce(&mut Vec<Sym>, &mut TestElf)) -> Vec<u8> {
+pub(super) fn program(edit: impl FnOnce(&mut Vec<Sym>, &mut TestElf)) -> Vec<u8> {
     program_needing(true, edit)
 }
 
@@ -333,7 +333,7 @@ use crate::corelib::Listing;
 
 /// The generator's list for a library that exports [`EXPORTS`], in number order, which is not
 /// name order.
-fn listing() -> Listing {
+pub(super) fn listing() -> Listing {
     Listing::parse(
         "# oidl-core-exports 1 origin.kernel\n\
          release sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n\

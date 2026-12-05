@@ -122,6 +122,8 @@ proofs! {
     Memory "memory objects" => Refuse;
     EventsPorts "events and ports" => Refuse;
     UserClock "the clock as ring 3 reads it" => Report;
+    // The image the boot loader verified, mapped page by page (ADR-0005 K5, K6; TASKS items 244, 245).
+    SealedImage "sealed image" => Withdraw("no image is executable");
     Stacks "kernel stacks" => Refuse;
     ThreadsReaped "thread reaping" => Report;
     MeasuredStackThread "measured stack in a thread" => Report;
@@ -323,12 +325,13 @@ mod tests {
     ];
 
     /// Every proof whose failure withholds a capability (ADR-0013 R2, Amendment 1).
-    const WITHDRAWING: [Proof; 11] = [
+    const WITHDRAWING: [Proof; 12] = [
         Proof::BusMasterQuiesce,
         Proof::Iommu,
         Proof::Processors,
         Proof::FpuFormat,
         Proof::Random,
+        Proof::SealedImage,
         Proof::MigrationDelivery,
         Proof::Display,
         Proof::FirstFrame,
@@ -359,7 +362,7 @@ mod tests {
 
     #[test]
     fn the_table_has_one_row_per_proof_in_order() {
-        assert_eq!(Proof::ALL.len(), 84);
+        assert_eq!(Proof::ALL.len(), 85);
         for (i, &proof) in Proof::ALL.iter().enumerate() {
             assert_eq!(proof as usize, i, "{proof:?} is out of order");
             assert!(!proof.name().is_empty(), "{proof:?} has no name");
@@ -411,6 +414,11 @@ mod tests {
                 Consequence::Withdraw("the display is never lent")
             );
         }
+        // ADR-0005 K5 and K6 (TASKS item 244): the table then lists nothing to a map, and the boot goes on.
+        assert_eq!(
+            Proof::SealedImage.consequence(),
+            Consequence::Withdraw("no image is executable")
+        );
         // ADR-0020 S6 (TASKS items 94 and 96): the mover withholds a processor whose FPU format
         // differs (`sched::Unmoved::FpuFormat`), so a failure withdraws moves to and from it, as
         // ADR-0013's row foresaw (the review of TASKS item 96, R96-14).
@@ -449,7 +457,7 @@ mod tests {
         assert!(!tally.must_stop());
         assert_eq!(
             verdict(tally),
-            "origin-kernel: boot verdict: degraded: 74 of 75 proofs passed; 9 did not run; failed: random-number generator (no randomness)\n"
+            "origin-kernel: boot verdict: degraded: 75 of 76 proofs passed; 9 did not run; failed: random-number generator (no randomness)\n"
         );
     }
 
@@ -512,7 +520,7 @@ mod tests {
     fn the_verdict_of_a_clean_boot_is_exact() {
         assert_eq!(
             verdict(passed_all()),
-            "origin-kernel: boot verdict: 84 of 84 proofs passed\n"
+            "origin-kernel: boot verdict: 85 of 85 proofs passed\n"
         );
     }
 
@@ -524,7 +532,7 @@ mod tests {
         tally.record(Proof::Nvme, false);
         assert_eq!(
             verdict(tally),
-            "origin-kernel: boot verdict: degraded: 81 of 84 proofs passed; failed: IOMMU bring-up (no device drivers), NVMe (no storage), i8042\n"
+            "origin-kernel: boot verdict: degraded: 82 of 85 proofs passed; failed: IOMMU bring-up (no device drivers), NVMe (no storage), i8042\n"
         );
     }
 
@@ -535,7 +543,7 @@ mod tests {
         tally.record(Proof::PageTables, true);
         assert_eq!(
             verdict(tally),
-            "origin-kernel: boot verdict: degraded: 2 of 2 proofs passed; 82 did not run\n"
+            "origin-kernel: boot verdict: degraded: 2 of 2 proofs passed; 83 did not run\n"
         );
     }
 
@@ -546,7 +554,7 @@ mod tests {
         tally.record(Proof::Raster, false);
         assert_eq!(
             verdict(tally),
-            "origin-kernel: boot verdict: degraded: 83 of 84 proofs passed; failed: rasterizer\n"
+            "origin-kernel: boot verdict: degraded: 84 of 85 proofs passed; failed: rasterizer\n"
         );
     }
 

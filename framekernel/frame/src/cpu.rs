@@ -693,7 +693,7 @@ pub fn fpu_formats_alike(cpus: &[CpuIndex]) -> usize {
 /// before its handshake has passed, so one refused for any reason never says alike.
 ///
 /// Not the whole answer to whether it takes part in moves: an AP whose answer came after the
-/// boot processor stopped waiting is parked with its record standing, and nothing writes it
+/// boot processor stopped waiting stays offline with its record standing, and nothing writes it
 /// again. So the question is asked through the processors online,
 /// `smp::Online::takes_part_in_moves` (the review of TASKS item 94, R94-3).
 pub(crate) fn fpu_alike(index: CpuIndex) -> bool {
@@ -1526,7 +1526,9 @@ extern "sysv64" fn dispatch(frame: &mut ExceptionFrame) -> u64 {
     } else {
         None
     };
-    // An exception in user mode ends that thread; the kernel carries on (crash isolation).
+    // An exception in user mode ends that thread; the kernel carries on (crash isolation). But the
+    // first touch of a page of a sealed image, which the layer above enters, is no fault of the
+    // program's: it goes on (ADR-0005 K6).
     // Neither #DF (its saved CS is architecturally undefined) nor #MC (taken above) says
     // anything about user mode. CR2 means something only for a page fault: read for any
     // other vector, it is the address of the last page fault on this processor, which may
@@ -1541,13 +1543,16 @@ extern "sysv64" fn dispatch(frame: &mut ExceptionFrame) -> u64 {
         let Some(hooks) = hooks else {
             halt();
         };
-        (hooks.user_fault)(frame.vector, frame.error_code, address, on_exception_stack);
-        return resume(
-            Switch::new().here(),
-            here,
-            (hooks.exit)(here, &Switch::new()),
-            true,
-        );
+        return match (hooks.user_fault)(frame.vector, frame.error_code, address, on_exception_stack)
+        {
+            crate::trap::UserFault::Resume => here,
+            crate::trap::UserFault::ThreadExit => resume(
+                Switch::new().here(),
+                here,
+                (hooks.exit)(here, &Switch::new()),
+                true,
+            ),
+        };
     }
     // A page fault at the user-copy instruction, on a user address: resume at
     // `probe_recover`, which returns "failed" to `copy_user`'s caller.
@@ -2579,7 +2584,7 @@ pub fn check_pat(me: ThisCpu<'_>) -> u64 {
 }
 
 /// How many of `cpus` passed [`check_pat`]. Only the processors asked about count: an AP
-/// that checked its PAT but never came online (it was parked, `smp::park`) is not counted.
+/// that checked its PAT but never came online (it refused, or was given up on) is not counted.
 /// An AP marks its index before its start-up handshake, which orders the mark before the
 /// boot processor sees it online.
 pub fn pat_ready(cpus: &[CpuIndex]) -> usize {

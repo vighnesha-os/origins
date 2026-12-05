@@ -25,6 +25,7 @@ mod documents;
 mod emulator;
 mod evidence;
 mod expected_warning;
+mod first_program;
 mod fuzz;
 mod host_tools;
 mod image;
@@ -33,6 +34,7 @@ mod interfaces;
 mod issues;
 mod json;
 mod kani;
+mod late_ap;
 mod lex;
 mod limits;
 mod listed_names;
@@ -108,7 +110,7 @@ commands:
   boot-matrix boot-test with each IOMMU (Intel VT-d, AMD-Vi) and 1, 2 and 4 processors,
               one after another, then boot-x2apic, boot-bridge, boot-disk, boot-legacy-free,
               boot-random, boot-identity, boot-console, boot-large, boot-rented,
-              boot-bench, boot-stack-overflow, boot-panic and boot-alpha
+              boot-bench, boot-stack-overflow, boot-panic, boot-late-ap and boot-alpha
   boot-bridge boot-test with the NIC behind a PCIe root port (both IOMMUs): bus mastering is
               cleared on the bridge too and opened again above the device its driver attached
   boot-reserved  the kernel boot with firmware-reserved memory (RMRRs, IVMDs) a TEST ONLY UEFI
@@ -146,6 +148,11 @@ commands:
               kernel panics while other processors go on (TASKS items 239 and 242): each must
               leave one report, whole, as the last thing on the UART and on the screen; part
               of boot-matrix
+  boot-late-ap  Clippy over the kernel built for it, that build, and one boot of nine
+              processors, of which four give no answer at their start-up, take no INIT and go on
+              later (TASKS item 250): each must stop by itself, one finds no start-up slot left,
+              and the other four must run to the verdict with every other proof passed; part of
+              boot-matrix
   boot-alpha  Clippy over the developer alpha's kernel, its build, and five boots (TASKS items
               240 and 255): the kernel boot on the machine the package's start file makes, not
               on the settings' one, whose screen must show the alpha's first page with
@@ -194,7 +201,7 @@ commands:
               measurement's (part of check)
   stack-depth how deep the loader's stack goes before ExitBootServices, under QEMU (TASKS
               item 127): the 128 KiB UEFI promises painted at entry and scanned after each of
-              six phases, in a measurement build of the normal and the bench loader into
+              seven phases, in a measurement build of the normal and the bench loader into
               target/stack-measure (never signed, never rented), three scenarios three boots
               each, and the longest chain of the loader's own frames its disassembly allows.
               On demand: not part of check or boot-matrix
@@ -575,6 +582,15 @@ impl Loader {
             | Self::MeasureBench => "developer-mode",
             Self::Verifying => "test-trust-store",
         }
+    }
+
+    /// Whether this build reads the first program's image (ADR-0002 Amendment 8). No bench build
+    /// does.
+    fn reads_a_program(self) -> bool {
+        matches!(
+            self,
+            Self::Developer | Self::Verifying | Self::MeasureNormal
+        )
     }
 }
 
@@ -1755,16 +1771,20 @@ fn gpt_markers(variant: disk::Variant) -> Vec<String> {
     markers
 }
 
+/// How the line begins that says what the page tables the other processors start on map.
+const START_UP_TABLES: &str =
+    "origin-kernel: page protection: the tables other processors start on map ";
+
 /// The kernel boot on the machine `settings` describe, with its markers for that machine.
 fn boot_scenario(settings: &Settings) -> Scenario {
     let machine = machine(settings);
     let mut scenario = boot_scenario_markers(&machine, settings);
-    // Each AP's start-up line comes after the MADT line and the per-CPU line that follows it
-    // (ADR-0008 Amendment 1, D3), in index order.
+    // Each AP's start-up line comes after the MADT line, the per-CPU line that follows it
+    // (ADR-0008 Amendment 1, D3) and the start-up slots' two lines, in index order.
     if let Some(at) = scenario
         .markers
         .iter()
-        .position(|m| m.starts_with("; kernel stacks' region: room for "))
+        .position(|m| m.starts_with(START_UP_TABLES))
         .or_else(|| {
             scenario
                 .markers
@@ -1826,7 +1846,7 @@ fn boot_scenario(settings: &Settings) -> Scenario {
     }
     match (settings.cpu_lacks("rdseed"), settings.cpu_lacks("rdrand")) {
         (true, false) => rdrand_only_markers(&mut scenario),
-        (true, true) => no_generator_markers(&mut scenario),
+        (true, true) => no_generator_markers(&mut scenario, &machine, settings),
         _ => {}
     }
     cpu_identity_marker(&mut scenario, settings);
@@ -1865,7 +1885,7 @@ fn rdrand_only_markers(scenario: &mut Scenario) {
 /// placed at fixed addresses, every request is refused, no process is launched and no mapping
 /// placed at a random address, the network asks for no lease, and the boot still reaches its
 /// verdict, which names the generator (ADR-0016 R8).
-fn no_generator_markers(scenario: &mut Scenario) {
+fn no_generator_markers(scenario: &mut Scenario, machine: &Machine, settings: &Settings) {
     scenario.markers = vec![
         "origin-boot: UEFI 2.".into(),
         "origin-boot: random: known-answer test passed; RDSEED absent, RDRAND absent; no generator: the kernel is placed at a fixed address and is handed no seed".into(),
@@ -1883,8 +1903,12 @@ fn no_generator_markers(scenario: &mut Scenario) {
         "origin-kernel: kernel bound: the root holds ".into(),
         " KiB kept for the kernel's own use; a second sizing is refused and changes nothing: true".into(),
         "origin-kernel: start: randomness is withheld, so no process is launched and no mapping is placed at a random address: the process-start, Rust-program, origin.core, entry-flags, service-directory and memory-object proofs did not run".into(),
-        "origin-kernel: kernel stacks: the region's base is 2 MiB-aligned with the whole region in PML4 slots 384-447: true; the loader handed over no random value: true, and the region is at its fixed base: true".into(),
     ];
+    // Nothing of the sealed images' proof is placed at random.
+    scenario
+        .markers
+        .extend(sealed_image_markers(machine.cpus(), settings.accel));
+    scenario.markers.push("origin-kernel: kernel stacks: the region's base is 2 MiB-aligned with the whole region in PML4 slots 384-447: true; the loader handed over no random value: true, and the region is at its fixed base: true".into());
     // The bound's proof refuses a launch before any place is drawn, so it runs here too; only
     // the run of the program to its end is left out (ADR-0005 G5).
     scenario.markers.extend(kernel_bound_markers(false));
@@ -2660,6 +2684,18 @@ fn balancing_verdict(cpus: u32) -> String {
     )
 }
 
+/// The start of the calibration's line (TASKS item 267). On QEMU's software processor with few
+/// processors the window must be a clean one, so that a search that no longer finds one is noticed: the
+/// boot itself goes on with the least disturbed. A crowded machine may have none once in a great many
+/// boots, and what real KVM finds is not required here.
+const fn calibration_marker(accel: Accel, cpus: u32) -> &'static str {
+    if matches!(accel, Accel::Tcg) && cpus <= 8 {
+        "origin-kernel: calibration: clean "
+    } else {
+        "origin-kernel: calibration: "
+    }
+}
+
 fn boot_scenario_markers(machine: &Machine, settings: &Settings) -> Scenario {
     use origin_version::{BUILD, PRODUCT, VERSION};
     let cpus = machine.cpus();
@@ -2681,6 +2717,10 @@ fn boot_scenario_markers(machine: &Machine, settings: &Settings) -> Scenario {
             "origin-boot: TEST trust store: this loader trusts a development key and must never ship".into(),
             "origin-boot: kernel signature verified: origin-kernel, Ed25519 and ML-DSA-87 both good, key ID ".into(),
             "origin-boot: kernel verified: ".into(),
+            // The first program's image (ADR-0002 Amendment 8), which nothing starts yet, and what
+            // it cost (cost ledger row CL68).
+            first_program::VERIFIED.into(),
+            first_program::COST.into(),
             // The loader's own random-number generator (ADR-0016 R10): the self-test passed
             // and an instruction passed its start-up test.
             "origin-boot: random: known-answer test passed; ".into(),
@@ -2759,6 +2799,10 @@ fn boot_scenario_markers(machine: &Machine, settings: &Settings) -> Scenario {
             "origin-kernel: page protection: SMAP: supervisor read of a user page at 0x7fffffffe000 faulted (#PF error 0x1)".into(),
             "origin-kernel: x2APIC enabled: APIC ID 0, ".into(),
             "origin-kernel: APIC timer calibrated against the PIT: ".into(),
+            // The window taken, how closely it was seen and what that search cost (TASKS item 267). The
+            // kernel judges nothing by it: the RTC second does.
+            calibration_marker(settings.accel, cpus).into(),
+            " ms window: start ".into(),
             "origin-kernel: APIC timer: 50 interrupts at 100 Hz in ".into(),
             // The wait for Transactions Pending, once the TSC is calibrated: none is pending.
             "origin-kernel: PCIe: bus mastering: 1 of 7 functions have a PCI Express capability; Transactions Pending clear on 1 of them after waiting ".into(),
@@ -2813,15 +2857,20 @@ fn boot_scenario_markers(machine: &Machine, settings: &Settings) -> Scenario {
                 "; kernel stacks' region: room for {} processors, at most 262144 in its reserved address space; x2APIC IDs are 32-bit, 0 with the broadcast ID refused; held back: none",
                 cpus.max(64)
             ),
+            // ADR-0008 C7's correction (TASKS item 250): where the other processors start from, and the
+            // page tables they start on.
+            "origin-kernel: SMP: 4 start-up slots, each a page of code and one of data below 640 KiB, at 0x".into(),
+            ": 8 frames kept for good, with 4 of page tables".into(),
+            format!("{START_UP_TABLES}4 code pages to be read and executed, 4 data pages to be read and written, nothing else in their lower half, and the kernel half as it is, where the code pages are read-only"),
             format!(
-                "origin-kernel: SMP: {cpus} of {cpus} enabled processors online; trampoline identity pages removed true"
+                "origin-kernel: SMP: {cpus} of {cpus} enabled processors online; the kernel's own tables map none of the start-up pages: true"
             ),
             // D8: one at a time, and the total printed.
             format!(
                 "origin-kernel: SMP: application processors started one at a time (ADR-0008 C7, Amendment 1 D8): {} in ",
                 cpus - 1
             ),
-            "; 0 never sent INIT for want of memory".into(),
+            "; 0 never sent INIT for want of memory; start-up slots: 0 retired".into(),
             // Every processor's interrupt stacks end at a guard page, and each processor set
             // its own control state (CLAUDE.md §24, §58).
             format!(
@@ -2849,8 +2898,12 @@ fn boot_scenario_markers(machine: &Machine, settings: &Settings) -> Scenario {
             "origin-kernel: nospec: both forms keep an index and an address in range: yes; in use: ".into(),
             " ns masked and ".into(),
             "origin-kernel: reclaimed ".into(),
+            // The Code Integrity Table: the loader's image is in it, and `check_kernel_log` holds
+            // both sides' lines against the image.
+            first_program::LISTED.into(),
+            first_program::ONE_LISTED.into(),
             // A boot step out of turn, or run twice, does nothing (ADR-0011 N6).
-            "origin-kernel: boot steps: out of turn refused true; a second run refused true".into(),
+            BOOT_STEPS_LINE.into(),
         ]
         .into_iter()
         // CPU topology from CPUID (leaf 1Fh, 0Bh): each processor, the layout, the MADT.
@@ -2989,6 +3042,8 @@ fn boot_scenario_markers(machine: &Machine, settings: &Settings) -> Scenario {
         .chain(directory_markers())
         .chain(memory_markers())
         .chain(events_ports_markers())
+        // "sealed image" (Withdraw; ADR-0005 K5, K6; TASKS items 244 and 245, part 2).
+        .chain(sealed_image_markers(cpus, settings.accel))
         .chain(stack_markers(machine))
         .chain([
             "origin-kernel: scheduler: exited threads' stacks reaped on their own CPUs: heap ".into(),
@@ -3466,6 +3521,13 @@ fn check_kernel_boot(done: &Completed, settings: &Settings) -> Result {
 
 /// [`check_kernel_boot`] without the screen.
 fn check_kernel_log(done: &Completed, settings: &Settings) -> Result {
+    check_kernel_lines(done, settings)?;
+    first_program::check_listed(&done.serial, &done.serial)
+}
+
+/// [`check_kernel_log`] but for what the loader and the kernel say of the first program, for a
+/// medium that does not hold it (the package's, `package_test`).
+fn check_kernel_lines(done: &Completed, settings: &Settings) -> Result {
     console_lines_intact(&done.serial, machine(settings).cpus() as usize)?;
     long_lines_whole(&done.serial)?;
     unwaited_lines_whole(&done.serial)?;
@@ -3481,6 +3543,9 @@ fn check_rented_boot(done: &Completed, settings: &Settings) -> Result {
     long_lines_whole(&done.serial)?;
     unwaited_lines_whole(&done.serial)?;
     check_memory(&done.serial, settings)?;
+    // The loader's lines are on COM1, and the kernel's on the SPCR's UART.
+    let com1 = serial::clean(done.com1.as_deref().unwrap_or("").as_bytes());
+    first_program::check_listed(&com1, &done.serial)?;
     check_spcr_console(done, settings)?;
     check_firmware_console(done, settings)
 }
@@ -3660,6 +3725,9 @@ fn rented_shaping_markers(settings: &Settings) -> Vec<String> {
 
 /// The loader's last line, after which only the kernel prints.
 const HANDOVER_LINE: &str = "origin-boot: exiting boot services; entering the Framekernel";
+/// The kernel's line once its boot steps have run, each once.
+const BOOT_STEPS_LINE: &str =
+    "origin-kernel: boot steps: out of turn refused true; a second run refused true";
 
 /// The kernel's line when it cannot read the SPCR the loader read: the RSDP's copy is in RAM it
 /// owns (`boot-rented`'s machine with the kernel's reading refused; TASKS item 84).
@@ -4123,6 +4191,7 @@ fn boot_failures() -> Vec<&'static str> {
         ": memory failed",
         ": display failed",
         ": first frame failed",
+        ": sealed image failed",
         "origin-kernel: alpha: the picture: failed",
         ": events and ports failed",
         ": user clock failed",
@@ -5063,6 +5132,54 @@ fn memory_markers() -> Vec<String> {
     ]
 }
 
+/// The proof of sealed images (ADR-0005 K5 and K6; TASKS items 244 and 245, part 2;
+/// `ipc_proof::prove_sealed_image`), on a medium with a program the loader verifies: each part's facts,
+/// and the kernel's own line for each page that was not what its hash says.
+fn sealed_image_markers(cpus: u32, accel: Accel) -> Vec<String> {
+    let damaged = |page| {
+        [
+            format!("origin-kernel: code integrity: page {page} of the image with root "),
+            " is not what its hash says: it is not mapped, and each thread that touches it ends"
+                .into(),
+        ]
+    };
+    let mut markers = vec![
+        "origin-kernel: sealed image: a map of its ".into(),
+        " pages entered none and compared none: true; a program then touched page ".into(),
+        ", which was compared and entered alone, to be read and neither written nor executed: true".into(),
+        "origin-kernel: sealed image: it was refused a change of the mapping to be written: true; its unmap of all ".into(),
+        " pages, with that one in, left none in: true".into(),
+        "origin-kernel: sealed image: what it sent of the first ".into(),
+        " pages, from this mapping and from a second, is the image: true; they were entered in both to be read alone: true; each was compared once: true; it is charged no memory for them: true".into(),
+        "origin-kernel: sealed image: it called a ret in page ".into(),
+        ", and that page alone was entered, executable and not writable: true; it took execute away, from that page and from those it touched afterwards: true; execute was not given back, and its next call there ended it: true".into(),
+        " ns once it is in, each with the proof's own loop, over ".into(),
+        "origin-kernel: sealed image: through handles with every right it was not mapped writable, here or in another process, nor executable but for the ".into(),
+        " listed pages, nor was an image that is not listed, nor ordinary memory; a handle without execute did not give it, and the image's own handle was neither duplicated nor sent: true; its listed pages, mapped into another process, ran there: true".into(),
+        "origin-kernel: sealed image: of pages mapped to be read, a write of one that was not in ended its thread: true; so did a write of one that was: true; and a call into one: true".into(),
+    ];
+    // The third program touches the first one's page again, with no line. The fourth's is the one with the
+    // code it calls, and its number is the image's.
+    markers.extend([1, 0].into_iter().flat_map(damaged));
+    markers.extend([
+        "origin-kernel: sealed image: with the list of hashes moved by one, under the listed root, a read of a page ended its thread with an integrity fault: true; so did a message from one: true; a request in one: true; and a call into one mapped executable: true; none was entered, and each was compared once, whoever touched it afterwards: true".into(),
+        "origin-kernel: sealed image: 8 pages were each unmapped as soon as the comparison of them had begun: nothing was left in, and a program that came too late faulted, 8 times; ".into(),
+        // That the unmap comes while a page is hashed needs the program on another processor, and the kernel
+        // cannot promise it: its verdict does not rest on it. It is required here of one page of the eight,
+        // under QEMU's software processor, which takes long to hash one. Under KVM the line says which.
+        if cpus > 1 && accel == Accel::Tcg {
+            "the unmap was first at least once: true, ".into()
+        } else {
+            "the unmap was first at least once: ".into()
+        },
+        " times; each was compared: true".into(),
+        "origin-kernel: sealed image: two threads had its first page read without pause while it was mapped and unmapped, every other time once both had read it and otherwise at once: 64 of 64 times nothing was entered once it was unmapped; their calls were refused then: true; both ended when they were told: true".into(),
+        "origin-kernel: sealed image: of the ".into(),
+        " comparisons that a touch had made in this boot, 0 were with interrupts off; none was through the table's own image: true; every process and object of the proof is gone: heap ".into(),
+    ]);
+    markers
+}
+
 /// The display proof (ADR-0021 G1 to G3; ADR-0005 Amendment 12; TASKS item 239;
 /// `ipc_proof::prove_display`): each holder's facts, and before them the console's own line each
 /// time it has the screen again, whatever way the display came back.
@@ -5361,6 +5478,7 @@ fn main() -> ExitCode {
             in_turn_with_settings("boot-stack-overflow", stack_overflow::boot)
         }
         ["boot-panic"] => in_turn_with_settings("boot-panic", panic_boot::boot),
+        ["boot-late-ap"] => in_turn_with_settings("boot-late-ap", late_ap::boot),
         ["boot-alpha"] => in_turn_with_settings("boot-alpha", alpha::boot),
         ["package"] => in_turn("package", package::run),
         ["package-test"] => in_turn_with_settings("package-test", package_test::run),
@@ -5421,12 +5539,12 @@ fn entry_settings(command: &str, settings: Settings) -> Result<Settings> {
     Ok(settings)
 }
 
-/// `boot-matrix` and its sixteen scenario commands: each sets every machine's topology, bridge,
+/// `boot-matrix` and its seventeen scenario commands: each sets every machine's topology, bridge,
 /// reserved memory, ACPI tables, RAM and table shapes itself (the coordinating session's ruling R5
 /// of 2026-11-19; TASKS item 83). The list is of names, so a new scenario command of
 /// `boot-matrix`'s belongs here, by hand; the host test
-/// `each_kind_of_command_takes_or_refuses_the_person_s_machine_at_entry` holds these seventeen.
-const SETS_ITS_MACHINES: [&str; 17] = [
+/// `each_kind_of_command_takes_or_refuses_the_person_s_machine_at_entry` holds these eighteen.
+const SETS_ITS_MACHINES: [&str; 18] = [
     "boot-matrix",
     "boot-x2apic",
     "boot-bridge",
@@ -5446,6 +5564,8 @@ const SETS_ITS_MACHINES: [&str; 17] = [
     "boot-stack-overflow",
     // TASKS item 239: the same two.
     "boot-panic",
+    // TASKS item 250: its one plain machine.
+    "boot-late-ap",
 ];
 
 /// One machine `boot-matrix` or one of its scenario commands boots `boot-test` on: the line said
@@ -5538,6 +5658,8 @@ fn boot_matrix(base: &Settings) -> Result {
     stack_overflow::boot(base)?;
     // TASKS items 239 and 242: a panic while other processors go on, on 4 processors, on 3 and on 1.
     panic_boot::boot(base)?;
+    // TASKS item 250: processors that go on after the boot processor gave up on them.
+    late_ap::boot(base)?;
     // TASKS item 240: the developer alpha's kernel, with its picture after the verdict.
     alpha::boot(base)?;
     // ADR-0008 D7 as decision item 294 has it: the large sparse machine of 67 processors, and
@@ -5566,7 +5688,7 @@ fn boot_matrix(base: &Settings) -> Result {
         );
     }
     println!(
-        "xtask: boot-matrix passed (Intel VT-d and AMD-Vi, each with {} processors, the sparse machine, the bridge machine, the reserved-memory machines, the legacy-free machine, the ACPI machine, the two machines without the random-number instructions, the two CPU identities, the console machines, the {} machines with and without rental B's board's shapes, the two stack-overflow boots, the panic boots{})",
+        "xtask: boot-matrix passed (Intel VT-d and AMD-Vi, each with {} processors, the sparse machine, the bridge machine, the reserved-memory machines, the legacy-free machine, the ACPI machine, the two machines without the random-number instructions, the two CPU identities, the console machines, the {} machines with and without rental B's board's shapes, the two stack-overflow boots, the panic boots, the late processors' boot{})",
         if any_count {
             "1, 2, 3, 4 and 65"
         } else {
@@ -8504,12 +8626,16 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Builds the `loader` variant and lays out a fresh ESP, holding `kernel` as the KRN image,
-/// and a fresh NVRAM copy for one boot on the machine `settings` describe.
+/// Builds the `loader` variant and lays out a fresh ESP, holding `kernel` as the KRN image and the
+/// first program's image, and a fresh NVRAM copy for one boot on the machine `settings` describe.
 fn stage(kernel: &[u8], loader: Loader, settings: &Settings) -> Result<Staged> {
     let work = target_dir().join("xtask");
     let esp = work.join("esp");
     lay_out_boot_partition(&esp, kernel, loader, settings)?;
+    // Here and not in the package's boot partition (`first_program` says why).
+    if loader.reads_a_program() {
+        first_program::put(&esp.join("EFI").join("ORIGIN"))?;
+    }
     let firmware = find_firmware(settings)?;
     // A fresh NVRAM copy for every boot, so no run inherits variables from an earlier one.
     let vars = work.join("ovmf-vars.fd");
@@ -8642,7 +8768,11 @@ fn qemu_command(s: &Staged, settings: &Settings) -> Result<Command> {
 
 /// Every boot `boot-test` runs on the machine `settings` describe, with the kernel image each
 /// one boots.
-fn boot_test_scenarios(unsigned: &Path, settings: &Settings) -> Result<Vec<(Scenario, Vec<u8>)>> {
+fn boot_test_scenarios(
+    unsigned: &Path,
+    settings: &Settings,
+    programs: bool,
+) -> Result<Vec<(Scenario, Vec<u8>)>> {
     let krn = read_file(unsigned)?;
     let (trusted, untrusted) = test_keys()?;
     let signed = sign_kernel(unsigned, &trusted, "KERNEL.signed.ONBF")?;
@@ -8650,7 +8780,7 @@ fn boot_test_scenarios(unsigned: &Path, settings: &Settings) -> Result<Vec<(Scen
     let (statement_digest, ed25519, mldsa) = signature_fields(&signed)?;
     use Loader::{Developer, Verifying};
     let refuse = refusal_scenario;
-    Ok(vec![
+    let mut scenarios = vec![
         // The real boot: developer mode off, a signed kernel, every kernel proof.
         (boot_scenario(settings), signed.clone()),
         // Developer mode still boots an unsigned kernel, and still verifies what it can.
@@ -8674,7 +8804,7 @@ fn boot_test_scenarios(unsigned: &Path, settings: &Settings) -> Result<Vec<(Scen
                 "unsigned image: a signature by an origin-kernel key is required outside developer mode",
                 &[],
             ),
-            krn,
+            krn.clone(),
         ),
         (
             refuse(
@@ -8732,7 +8862,12 @@ fn boot_test_scenarios(unsigned: &Path, settings: &Settings) -> Result<Vec<(Scen
             ),
             substituted(&signed)?,
         ),
-    ])
+    ];
+    // The first program's image: what the loader does not take, and a boot without it.
+    if programs {
+        scenarios.extend(first_program::scenarios(&krn, &signed)?);
+    }
+    Ok(scenarios)
 }
 
 /// `boot-test` on the machine `settings` describe: every scenario, or those its filter names.
@@ -8741,7 +8876,9 @@ fn boot_test_scenarios(unsigned: &Path, settings: &Settings) -> Result<Vec<(Scen
 /// evidence names (TASKS item 165).
 fn boot_test(settings: &Settings, machine_line: Option<&str>) -> Result {
     let krn_path = pack_kernel(&build_kernel()?)?;
-    let scenarios = boot_test_scenarios(&krn_path, settings)?;
+    // The boots of a program file that is wrong are `boot-test`'s own (TASKS item 245): they ask
+    // nothing of the machine, so `boot-matrix` does not repeat them on each of its own.
+    let scenarios = boot_test_scenarios(&krn_path, settings, machine_line.is_none())?;
     let chosen = select_scenarios(&scenarios, &settings.only)?;
     for (scenario, kernel) in &chosen {
         run_scenario(scenario, kernel, settings, machine_line)?;

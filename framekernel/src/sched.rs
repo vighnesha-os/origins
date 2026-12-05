@@ -3679,6 +3679,12 @@ pub(crate) fn prove(
         Proof::UserClock,
         crate::ipc_proof::prove_user_clock(com1, bsp, tsc_hz),
     );
+    // The image the boot loader verified, as programs may map it (TASKS items 244 and 245, part 2), at
+    // fixed addresses too. Every machine runs it: one whose loader verified none says so.
+    proofs.record(
+        Proof::SealedImage,
+        crate::ipc_proof::prove_sealed_image(com1, cpus, bsp, tsc_hz),
+    );
     // The kernel stacks' region needs no generator: its base is the loader's value or the
     // fixed one, and the proof says which.
     proofs.record(Proof::Stacks, crate::stacks::prove(com1, cpus, bsp, tsc_hz));

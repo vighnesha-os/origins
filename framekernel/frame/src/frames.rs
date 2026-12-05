@@ -35,8 +35,9 @@ pub enum FrameError {
     /// A run of zero frames was asked for.
     EmptyRun,
     /// The frame lies inside the bitmap but was never allocatable (outside every `Usable`
-    /// region and every region [`FrameAllocator::reclaim`] took over, or reserved), so freeing
-    /// it would hand out memory the allocator does not own. Frame 0 is [`Self::OutOfRange`].
+    /// region and every region [`FrameAllocator::reclaim`] took over, or reserved, or kept by
+    /// [`FrameAllocator::reclaim_except`]), so freeing it would hand out memory the allocator does
+    /// not own. Frame 0 is [`Self::OutOfRange`].
     NotAllocatable(u64),
     /// More reserved ranges than [`MAX_RESERVED`].
     TooManyReserved,
@@ -44,6 +45,9 @@ pub enum FrameError {
 
 /// Most reserved ranges [`FrameAllocator::new`] accepts.
 pub const MAX_RESERVED: usize = 8;
+/// Most ranges [`FrameAllocator::reclaim_except`] keeps: an image and its page hashes for each
+/// entry the boot info may have.
+pub const MAX_KEPT: usize = 2 * origin_boot_info::MAX_CIT_ROOTS;
 
 /// End of the highest `Usable` region: the memory the bitmap must cover.
 pub fn usable_end(regions: &[MemoryRegion]) -> u64 {
@@ -95,6 +99,9 @@ pub struct FrameAllocator<'a> {
     /// Region kinds, besides `Usable`, returned by [`Self::reclaim`] (bit = kind value).
     reclaimed: u32,
     reserved: [(u64, u64); MAX_RESERVED],
+    /// What [`Self::reclaim_except`] keeps: the first `kept_count` ranges.
+    kept: [(u64, u64); MAX_KEPT],
+    kept_count: usize,
     frames: u64,
     next: u64,
     free: u64,
@@ -114,11 +121,11 @@ impl<'a> FrameAllocator<'a> {
         regions: &'a [MemoryRegion],
         reserved: &[(u64, u64)],
     ) -> Result<Self, FrameError> {
-        let mut kept = [(0, 0); MAX_RESERVED];
+        let mut held = [(0, 0); MAX_RESERVED];
         if reserved.len() > MAX_RESERVED {
             return Err(FrameError::TooManyReserved);
         }
-        for (slot, range) in kept.iter_mut().zip(reserved) {
+        for (slot, range) in held.iter_mut().zip(reserved) {
             *slot = *range;
         }
         let end = covered_end(regions);
@@ -132,7 +139,9 @@ impl<'a> FrameAllocator<'a> {
             bitmap,
             regions,
             reclaimed: 0,
-            reserved: kept,
+            reserved: held,
+            kept: [(0, 0); MAX_KEPT],
+            kept_count: 0,
             frames: end / FRAME,
             next: 0,
             free: 0,
@@ -207,8 +216,13 @@ impl<'a> FrameAllocator<'a> {
         None
     }
 
+    /// The ranges that [`Self::reclaim_except`] keeps.
+    fn kept(&self) -> &[(u64, u64)] {
+        self.kept.get(..self.kept_count).unwrap_or(&[])
+    }
+
     /// Whether `frame` is one this allocator may ever hand out: inside a `Usable` region or a
-    /// region of a kind [`Self::reclaim`] took over, not frame 0 and not reserved.
+    /// region of a kind [`Self::reclaim`] took over, not frame 0, not reserved and not kept.
     fn allocatable(&self, frame: u64) -> bool {
         let addr = frame.saturating_mul(FRAME);
         let inside = |base: u64, pages: u64| {
@@ -225,6 +239,7 @@ impl<'a> FrameAllocator<'a> {
             && !self
                 .reserved
                 .iter()
+                .chain(self.kept())
                 .any(|&(base, pages)| reserved_frames(base, pages).contains(&frame))
     }
 
@@ -265,6 +280,44 @@ impl<'a> FrameAllocator<'a> {
             }
         }
         added
+    }
+
+    /// Takes over every region of `kind` as [`Self::reclaim`] does, except the frames that the
+    /// ranges of `keep` (`(base, pages)`) touch, for good: no call hands one out, and freeing one
+    /// is refused. The caller keeps only frames in use: one already free stays free. Returns how
+    /// many frames became free. Once for each kind, as [`Self::reclaim`]: a later call, or one
+    /// with more than [`MAX_KEPT`] ranges, keeps nothing more, takes nothing over and returns 0.
+    pub fn reclaim_except(
+        &mut self,
+        kind: RegionKind,
+        keep: impl IntoIterator<Item = (u64, u64)>,
+    ) -> u64 {
+        // A kind that `reclaim` refuses keeps nothing.
+        let bit = 1u32.checked_shl(kind as u32);
+        if kind == RegionKind::Usable || bit.is_none_or(|bit| self.reclaimed & bit != 0) {
+            return 0;
+        }
+        let (mut kept, mut count) = (self.kept, self.kept_count);
+        for range in keep {
+            let Some(slot) = kept.get_mut(count) else {
+                return 0;
+            };
+            *slot = range;
+            count += 1;
+        }
+        (self.kept, self.kept_count) = (kept, count);
+        self.reclaim(kind)
+    }
+
+    /// Whether every frame of the `pages` frames at `base` is in one range that
+    /// [`Self::reclaim_except`] keeps.
+    pub fn keeps(&self, base: u64, pages: u64) -> bool {
+        let wanted = reserved_frames(base, pages);
+        !wanted.is_empty()
+            && self.kept().iter().any(|&(base, pages)| {
+                let range = reserved_frames(base, pages);
+                range.start <= wanted.start && wanted.end <= range.end
+            })
     }
 
     /// Whether `frame` is free.
@@ -545,6 +598,84 @@ mod tests {
             a.free(0x20_0000),
             Err(FrameError::NotAllocatable(0x20_0000))
         );
+    }
+
+    /// What the loader left for the kernel to keep is never handed out, is not counted, and cannot
+    /// be freed: here a range that begins and ends inside a page, one that is empty, and one past
+    /// the bitmap.
+    #[test]
+    fn kept_ranges_of_a_reclaimed_kind_stay_used() {
+        let regions = sample();
+        let mut bitmap = vec![0u64; words_for(covered_end(&regions)) as usize];
+        let mut a = FrameAllocator::new(&mut bitmap, &regions, &[(0x21_0000, 1)]).unwrap();
+        let before = a.free_frames();
+        let keep = [
+            (0x21_0000, 2), // the first is reserved already
+            (0x22_0800, 1), // two frames
+            (0x30_0000, 0),
+            (0xFEC0_0000, 1),
+        ];
+        assert!(!a.keeps(0x21_0000, 2), "nothing is kept yet");
+        // 0x200 frames, less the reserved one and the three others kept.
+        assert_eq!(
+            a.reclaim_except(RegionKind::LoaderReclaimable, keep),
+            0x200 - 1 - 3
+        );
+        assert_eq!(a.free_frames(), before + 0x1FC);
+        assert_eq!(
+            a.reclaim_except(RegionKind::LoaderReclaimable, [(0x30_0000, 1)]),
+            0,
+            "once only"
+        );
+        assert_eq!(a.free_frames(), before + 0x1FC, "and it keeps nothing more");
+        for (base, pages, kept) in [
+            (0x21_0000, 2, true),
+            (0x21_1000, 1, true),
+            (0x21_1000, 2, false),
+            (0x20_F000, 2, false),
+            (0x22_0000, 2, true),
+            (0x30_0000, 1, false),
+            (0x21_0000, 0, false),
+            (u64::MAX - 0xFFF, u64::MAX, false),
+        ] {
+            assert_eq!(a.keeps(base, pages), kept, "{base:#x}, {pages}");
+        }
+        let mut seen = HashSet::new();
+        while let Some(f) = a.allocate() {
+            seen.insert(f);
+        }
+        for kept in [0x21_0000, 0x21_1000, 0x22_0000, 0x22_1000] {
+            assert!(!a.frame_is_free(kept) && !a.claim(kept), "{kept:#x}");
+            assert!(!seen.contains(&kept), "{kept:#x} was handed out");
+            assert_eq!(a.free(kept), Err(FrameError::NotAllocatable(kept)));
+        }
+        for free in [0x21_2000, 0x21_F000, 0x22_2000, 0x30_0000] {
+            assert!(seen.contains(&free), "{free:#x} was kept");
+            assert_eq!(a.free(free), Ok(()), "{free:#x}");
+        }
+    }
+
+    /// As many ranges as the boot info can name are kept, and with one more nothing is taken over:
+    /// memory the kernel cannot account for stays out of use.
+    #[test]
+    fn more_ranges_than_can_be_kept_take_nothing_over() {
+        let regions = sample();
+        let keep = |count: u64| (0..count).map(|i| (0x21_0000 + i * 0x1000, 1));
+        let mut bitmap = vec![0u64; words_for(covered_end(&regions)) as usize];
+        let mut a = FrameAllocator::new(&mut bitmap, &regions, &[]).unwrap();
+        let before = a.free_frames();
+        let most = MAX_KEPT as u64;
+        assert_eq!(
+            a.reclaim_except(RegionKind::LoaderReclaimable, keep(most + 1)),
+            0
+        );
+        assert_eq!(a.free_frames(), before);
+        assert!(!a.keeps(0x21_0000, 1));
+        assert_eq!(
+            a.reclaim_except(RegionKind::LoaderReclaimable, keep(most)),
+            0x200 - most
+        );
+        assert!(a.keeps(0x21_0000 + (most - 1) * 0x1000, 1));
     }
 
     /// A second reclaim of a kind must not take back what was handed out after the first
