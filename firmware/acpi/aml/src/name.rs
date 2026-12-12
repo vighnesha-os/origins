@@ -208,7 +208,8 @@ impl TextName {
         let mut segs = [[b'_'; 4]; TEXT_SEGMENTS];
         let mut count: u32 = 0;
         if !bytes.is_empty() {
-            for (slot, part) in segs.iter_mut().zip(bytes.split(|&b| b == b'.')) {
+            let mut parts = bytes.split(|&b| b == b'.');
+            for (slot, part) in segs.iter_mut().zip(parts.by_ref()) {
                 if part.is_empty() || part.len() > 4 {
                     return err(ErrorKind::Path);
                 }
@@ -220,8 +221,10 @@ impl TextName {
                 }
                 count = count.checked_add(1).ok_or(ErrorKind::Path)?;
             }
-            let parts = bytes.split(|&b| b == b'.').count();
-            if usize::try_from(count).ok() != Some(parts) {
+            // A part left over is one more than the segments hold. Asked of the parts that are
+            // left, not by counting them all, whose count a release build checks for overflow
+            // (TASKS item 22). A split that has ended stays ended.
+            if parts.next().is_some() {
                 return err(ErrorKind::Path);
             }
         }

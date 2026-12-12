@@ -628,12 +628,16 @@ impl<H: Host> Interpreter<H> {
     /// Pops frames down to `n`. The `Resolve` frames among them are counted out, so that the
     /// count stays true when an error unwinds them (`pci.rs`).
     pub(crate) fn truncate_frames(&mut self, n: usize) {
-        let (gone, loads) = self.frames.get(n..).map_or((0, 0), |f| {
-            (
-                f.iter().filter(|f| matches!(f, Frame::Resolve(_))).count(),
-                f.iter().filter(|f| matches!(f, Frame::Loading(_))).count(),
-            )
-        });
+        // Counted by hand rather than by `count`, which a release build checks for overflow (TASKS
+        // item 22). Frames held in memory never number `usize::MAX`, so neither count clamps.
+        let (mut gone, mut loads) = (0usize, 0usize);
+        for frame in self.frames.get(n..).unwrap_or_default() {
+            match frame {
+                Frame::Resolve(_) => gone = gone.saturating_add(1),
+                Frame::Loading(_) => loads = loads.saturating_add(1),
+                _ => {}
+            }
+        }
         self.resolving = self
             .resolving
             .saturating_sub(u32::try_from(gone).unwrap_or(u32::MAX));
