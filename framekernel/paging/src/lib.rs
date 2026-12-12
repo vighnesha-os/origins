@@ -250,11 +250,17 @@ impl<'a> Run<'a> {
 
     fn allocate_table(&mut self) -> Option<u64> {
         let table = self.tables.get(self.used)?;
+        // The table's address and the count past it are checked first (TASKS item 22): a run whose
+        // tables would end past the address space hands out none there. None of a run the
+        // framework sets up does.
+        let addr = self
+            .base
+            .checked_add((self.used as u64).checked_mul(PAGE)?)?;
+        let used = self.used.checked_add(1)?;
         for entry in table {
             entry.store(0, Ordering::Relaxed);
         }
-        let addr = self.base + self.used as u64 * PAGE;
-        self.used += 1;
+        self.used = used;
         Some(addr)
     }
 
@@ -338,7 +344,9 @@ impl<'a> TablePool<'a> {
     /// Tables still free.
     pub fn remaining(&self) -> usize {
         let free = |run: &Run<'_>| run.tables.len().saturating_sub(run.used);
-        free(&self.first) + self.more.as_ref().map_or(0, free)
+        // Each run's free tables number at most a slice's length of 4 KiB tables, so the sum never
+        // clamps; it is written so because a release build checks for overflow (TASKS item 22).
+        free(&self.first).saturating_add(self.more.as_ref().map_or(0, free))
     }
 }
 
