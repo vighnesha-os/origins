@@ -125,9 +125,17 @@ const WAITING_REUSED: &[&str] = &[
     "a processor kept a translation the shootdown took away",
     "what an unmap returned was not released exactly once",
 ];
-const NEVER_GIVEN_BACK: &[&str] = &[
+/// What `slots_two_reclaimers_and_a_waiting_slot` reports under `the_reclaim_role_never_refused`,
+/// its one control: a stalled slot never given back, or released twice; or, since Loom's models
+/// are built in release with overflow checks (TASKS item 22), the count of retired slots
+/// underflowing in `give_up`, before the model's own messages, as the planted double reclaim
+/// retires a slot twice. That is the protocol's own count catching the bug, SF-31's fail-safe.
+/// It is pinned to that place, so an overflow anywhere else is still a failure. The plant is below
+/// that line, so its line is the same in the planted copy.
+const NEVER_GIVEN_BACK_OR_RETIRED_UNDERFLOWS: &[&str] = &[
     "a stalled slot was never given back",
     "what an unmap returned was not released exactly once",
+    "framekernel/frame/sync/src/slots.rs:319:9:\nattempt to subtract with overflow",
 ];
 const TWO_OUT: &[&str] = &["a second slot was unmapped while one waited"];
 /// What a waiting slot held, released on a stall of a fresh shootdown (T73-5).
@@ -381,11 +389,13 @@ const CONTROLS: &[Control] = &[
         models: &[("rwlock_writers_exclude_each_other", CAUSALITY)],
     },
     Control {
-        // A reader that does not look for a writer.
+        // A reader that does not look for a writer. Its count wraps, as a release build's did before
+        // Loom's models took overflow checks (TASKS item 22): checked, `WRITER + 1` would panic in
+        // the planted line before the model could catch the reader beside the writer.
         name: "rwlock_reader_ignores_the_writer",
         file: SPIN_LOCK,
-        from: "            if s != WRITER\n                && self\n",
-        to: "            if self\n",
+        from: "            if s != WRITER\n                && self\n                    .state\n                    .compare_exchange_weak(s, s + 1, Ordering::Acquire, Ordering::Relaxed)\n",
+        to: "            if self\n                    .state\n                    .compare_exchange_weak(s, s.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed)\n",
         models: &[(
             "rwlock_writer_excludes_readers",
             &[
@@ -1362,7 +1372,10 @@ const CONTROLS: &[Control] = &[
         from: "        if self.reclaiming.load(Ordering::Relaxed) {\n            return None;\n        }\n        #[cfg(all(test, not(loom)))]\n        self.role_tries.fetch_add(1, Ordering::Relaxed);\n        self.reclaiming\n            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)\n            .ok()\n            .map(|_| Role(&self.reclaiming))\n",
         to: "        let _ = self.reclaiming.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed);\n        Some(Role(&self.reclaiming))\n",
         models: &[
-            ("slots_two_reclaimers_and_a_waiting_slot", NEVER_GIVEN_BACK),
+            (
+                "slots_two_reclaimers_and_a_waiting_slot",
+                NEVER_GIVEN_BACK_OR_RETIRED_UNDERFLOWS,
+            ),
             ("slots_at_most_one_slot_out_of_the_tables", TWO_OUT),
         ],
     },
