@@ -12,6 +12,13 @@ const LOW_51: u64 = (1 << 51) - 1;
 
 /// An element of GF(2^255 − 19): five little-endian limbs of 51 bits. Limbs are below 2^52
 /// after [`Fe::carry`].
+///
+/// Every `Fe` this module holds has every limb below 2^52: the constants are below 2^51, and
+/// [`Fe::carry`], [`Fe::mul`] and [`Fe::select`] keep the bound. An operation below whose overflow
+/// check the compiler kept, which would branch on secret limbs in a release build, wraps instead
+/// (TASKS item 22): each says why it cannot wrap, and the `debug_assert!`s hold the bound in the
+/// tests. The rest stay in checked form, because the compiler proves them in range and emits no
+/// check for them.
 #[derive(Clone, Copy)]
 struct Fe([u64; 5]);
 
@@ -60,16 +67,24 @@ impl Fe {
     const ZERO: Self = Self([0; 5]);
     const ONE: Self = Self([1, 0, 0, 0, 0]);
 
+    /// Whether every limb is below 2^`bits`, for the `debug_assert!`s.
+    fn below(&self, bits: u32) -> bool {
+        self.0.iter().all(|&limb| limb >> bits == 0)
+    }
+
     /// One pass of carry propagation: every limb below 2^52.
     fn carry(self) -> Self {
+        // Its inputs come from `add` (limbs below 2^53), `sub` (below 2^54) and `to_bytes` (below
+        // 2^52), so each limb is below 2^54, each carry at most 2^4, and each sum below 2^55.
+        debug_assert!(self.below(54));
         let [mut a0, mut a1, mut a2, mut a3, mut a4] = self.0;
-        a1 += a0 >> 51;
+        a1 = a1.wrapping_add(a0 >> 51);
         a0 &= LOW_51;
-        a2 += a1 >> 51;
+        a2 = a2.wrapping_add(a1 >> 51);
         a1 &= LOW_51;
-        a3 += a2 >> 51;
+        a3 = a3.wrapping_add(a2 >> 51);
         a2 &= LOW_51;
-        a4 += a3 >> 51;
+        a4 = a4.wrapping_add(a3 >> 51);
         a3 &= LOW_51;
         a0 += 19 * (a4 >> 51);
         a4 &= LOW_51;
@@ -77,37 +92,66 @@ impl Fe {
     }
 
     fn add(&self, o: &Self) -> Self {
+        // Both limbs are below 2^52, so their sum is below 2^53.
+        debug_assert!(self.below(52) && o.below(52));
         let mut r = self.0;
         for (a, b) in r.iter_mut().zip(o.0) {
-            *a += b;
+            *a = a.wrapping_add(b);
         }
         Self(r).carry()
     }
 
     fn sub(&self, o: &Self) -> Self {
+        // a < 2^52 and 4p's limbs are below 2^53, so a + 4p is below 2^54; b < 2^52, which is
+        // below each limb of 4p (at least 2^53 − 76), so the subtraction never borrows.
+        debug_assert!(self.below(52) && o.below(52));
         let mut r = self.0;
         for ((a, b), four_p) in r.iter_mut().zip(o.0).zip(FOUR_P) {
-            *a = *a + four_p - b;
+            *a = a.wrapping_add(four_p).wrapping_sub(b);
         }
         Self(r).carry()
     }
 
     fn mul(&self, o: &Self) -> Self {
+        // Every limb is below 2^52, so each b·19 is below 2^57, each product below 2^109, each
+        // sum of five products below 2^112, and each sum with a carry below 2^113: no u128
+        // below wraps.
+        debug_assert!(self.below(52) && o.below(52));
         let [a0, a1, a2, a3, a4] = self.0.map(u128::from);
         let [b0, b1, b2, b3, b4] = o.0.map(u128::from);
         let (b1_19, b2_19, b3_19, b4_19) = (b1 * 19, b2 * 19, b3 * 19, b4 * 19);
-        let c0 = a0 * b0 + a1 * b4_19 + a2 * b3_19 + a3 * b2_19 + a4 * b1_19;
-        let mut c1 = a0 * b1 + a1 * b0 + a2 * b4_19 + a3 * b3_19 + a4 * b2_19;
-        let mut c2 = a0 * b2 + a1 * b1 + a2 * b0 + a3 * b4_19 + a4 * b3_19;
-        let mut c3 = a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0 + a4 * b4_19;
-        let mut c4 = a0 * b4 + a1 * b3 + a2 * b2 + a3 * b1 + a4 * b0;
-        c1 += c0 >> 51;
+        let c0 = (a0 * b0)
+            .wrapping_add(a1.wrapping_mul(b4_19))
+            .wrapping_add(a2.wrapping_mul(b3_19))
+            .wrapping_add(a3.wrapping_mul(b2_19))
+            .wrapping_add(a4.wrapping_mul(b1_19));
+        let mut c1 = (a0 * b1)
+            .wrapping_add(a1 * b0)
+            .wrapping_add(a2.wrapping_mul(b4_19))
+            .wrapping_add(a3.wrapping_mul(b3_19))
+            .wrapping_add(a4.wrapping_mul(b2_19));
+        let mut c2 = (a0 * b2)
+            .wrapping_add(a1 * b1)
+            .wrapping_add(a2 * b0)
+            .wrapping_add(a3.wrapping_mul(b4_19))
+            .wrapping_add(a4.wrapping_mul(b3_19));
+        let mut c3 = (a0 * b3)
+            .wrapping_add(a1 * b2)
+            .wrapping_add(a2 * b1)
+            .wrapping_add(a3 * b0)
+            .wrapping_add(a4.wrapping_mul(b4_19));
+        let mut c4 = (a0 * b4)
+            .wrapping_add(a1 * b3)
+            .wrapping_add(a2 * b2)
+            .wrapping_add(a3 * b1)
+            .wrapping_add(a4 * b0);
+        c1 = c1.wrapping_add(c0 >> 51);
         let r0 = (c0 as u64) & LOW_51;
-        c2 += c1 >> 51;
+        c2 = c2.wrapping_add(c1 >> 51);
         let r1 = (c1 as u64) & LOW_51;
-        c3 += c2 >> 51;
+        c3 = c3.wrapping_add(c2 >> 51);
         let r2 = (c2 as u64) & LOW_51;
-        c4 += c3 >> 51;
+        c4 = c4.wrapping_add(c3 >> 51);
         let r3 = (c3 as u64) & LOW_51;
         let r4 = (c4 as u64) & LOW_51;
         let r0 = u128::from(r0) + (c4 >> 51) * 19;

@@ -62,8 +62,15 @@ pub(crate) fn reduce(x: u64) -> u32 {
     csub_q(x.wrapping_sub(t.wrapping_mul(u64::from(Q))) as u32)
 }
 
+// An operation on coefficients below whose overflow check the compiler kept, which would branch
+// on secret values in a release build, wraps instead (TASKS item 22): each says why it cannot
+// wrap, and the `debug_assert!`s hold the bounds in the tests. The rest stay in checked form,
+// because the compiler proves them in range and emits no check for them.
+
 fn add(a: u32, b: u32) -> u32 {
-    csub_q(a + b)
+    // Both are below q < 2^23, so the sum is below 2q.
+    debug_assert!(a < Q && b < Q);
+    csub_q(a.wrapping_add(b))
 }
 
 fn sub(a: u32, b: u32) -> u32 {
@@ -76,13 +83,18 @@ pub(crate) fn mul(a: u32, b: u32) -> u32 {
 
 /// x ∈ (−q, q) as a value in [0, q), by mask.
 pub(crate) fn from_signed(x: i32) -> u32 {
-    (x + (Q as i32 & (x >> 31))) as u32
+    // |x| < q < 2^23, and q is added only to a negative x, so the sum is in [0, q).
+    debug_assert!(x > -(Q as i32) && x < Q as i32);
+    x.wrapping_add(Q as i32 & (x >> 31)) as u32
 }
 
 /// The representative of x ∈ [0, q) in (−q/2, q/2], by mask.
 pub(crate) fn centered(x: u32) -> i32 {
+    // x < q < 2^23, and q is subtracted only from an x above (q − 1)/2, so the result is in
+    // (−q/2, q/2].
+    debug_assert!(x < Q);
     let above = (((Q - 1) / 2) as i64 - i64::from(x)) >> 63; // all ones if x > (q − 1)/2
-    x as i32 - (Q & above as u32) as i32
+    (x as i32).wrapping_sub((Q & above as u32) as i32)
 }
 
 const fn pow_mod(base: u64, mut e: u32) -> u32 {
@@ -222,9 +234,10 @@ fn coeff_from_half_byte(b: u8) -> Option<u32> {
     if b >= 15 {
         return None;
     }
-    // b mod 5 by multiply and shift, exact for b < 15.
+    // b mod 5 by multiply and shift, exact for b < 15. The quotient is floor(b/5), so 5 times it
+    // is at most b and the subtraction never borrows.
     let quotient = (u32::from(b) * 205) >> 10;
-    let remainder = u32::from(b) - 5 * quotient;
+    let remainder = u32::from(b).wrapping_sub(5 * quotient);
     Some(from_signed(ETA as i32 - remainder as i32))
 }
 
@@ -313,8 +326,11 @@ pub(crate) fn sample_in_ball(ctilde: &[u8; CTILDE_BYTES]) -> Poly {
 
 /// Power2Round (Algorithm 35): `(r1, r0 mod q)`, for r ∈ [0, q).
 pub(crate) fn power2round(r: u32) -> (u32, u32) {
-    let r1 = (r + (1 << (D - 1)) - 1) >> D;
-    let r0 = r as i32 - (r1 << D) as i32;
+    // r < q < 2^23, so r + 2^12 − 1 is below 2^24, and r1·2^13 is within 2^12 of r: r0 is in
+    // (−2^12, 2^12].
+    debug_assert!(r < Q);
+    let r1 = (r.wrapping_add(1 << (D - 1)).wrapping_sub(1)) >> D;
+    let r0 = (r as i32).wrapping_sub((r1 << D) as i32);
     (r1, from_signed(r0))
 }
 
@@ -325,13 +341,16 @@ pub(crate) const DECOMPOSE_M: u64 = (1u64 << 46) / ALPHA as u64 + 1;
 
 /// Decompose (Algorithm 36): `(r1, r0)` for r ∈ [0, q), by masks.
 pub(crate) fn decompose(r: u32) -> (u32, i32) {
+    // r < q, so r + γ2 − 1 is below q + γ2 < 2^24; α·r1 is at most that, so r0 is in
+    // (−γ2, γ2] before the wrap case and loses at most 1 in it.
+    debug_assert!(r < Q);
     // r mod± α leaves r1 = floor((r + γ2 − 1)/α), and r − r0 = α·r1.
-    let r1 = (u64::from(r + GAMMA2 - 1) * DECOMPOSE_M) >> 46;
+    let r1 = (u64::from(r.wrapping_add(GAMMA2).wrapping_sub(1)) * DECOMPOSE_M) >> 46;
     let r1 = r1 as u32;
-    let r0 = r as i32 - (r1 * ALPHA) as i32;
+    let r0 = (r as i32).wrapping_sub((r1 * ALPHA) as i32);
     // α·16 = q − 1, the wrap case of Algorithm 36.
     let wraps = equal_mask(r1, 16);
-    (r1 & !wraps, r0 - (wraps as i32 & 1))
+    (r1 & !wraps, r0.wrapping_sub(wraps as i32 & 1))
 }
 
 /// All ones if `a == b`, otherwise zero.
@@ -349,11 +368,14 @@ pub(crate) fn make_hint(z: u32, r: u32) -> u32 {
 
 /// All ones if any coefficient has |c| ≥ `bound`, otherwise zero, without branching.
 pub(crate) fn any_at_least(poly: &Poly, bound: i32) -> u32 {
+    // Each v is in (−q/2, q/2], so its magnitude is below 2^22; the bound is in (0, q), so
+    // bound − 1 − magnitude is in (−2^22, 2^23).
+    debug_assert!(bound > 0 && bound < Q as i32);
     let mut bad = 0;
     for &c in poly {
         let v = centered(c);
-        let magnitude = (v ^ (v >> 31)) - (v >> 31);
-        bad |= ((bound - 1 - magnitude) >> 31) as u32;
+        let magnitude = (v ^ (v >> 31)).wrapping_sub(v >> 31);
+        bad |= (bound.wrapping_sub(1).wrapping_sub(magnitude) >> 31) as u32;
     }
     bad
 }
@@ -685,11 +707,18 @@ fn encode_signature(
     z: &[Poly; L],
     hints: &[Poly; K],
 ) -> Box<[u8; SIGNATURE_BYTES]> {
+    // Every coefficient of an accepted z is below γ1 − β in magnitude (the rejection check), so
+    // γ1 − z is in (β, 2γ1 − β), within the 20 bits BitPack writes.
+    debug_assert!(
+        z.iter()
+            .all(|zi| any_at_least(zi, (GAMMA1 - BETA) as i32) == 0)
+    );
     let mut sig = Box::new([0u8; SIGNATURE_BYTES]);
     sig[..CTILDE_BYTES].copy_from_slice(ctilde);
     let (z_area, hint_area) = sig[CTILDE_BYTES..].split_at_mut(640 * L);
     for (zi, out) in z.iter().zip(z_area.as_chunks_mut::<640>().0) {
-        let packed: Poly = core::array::from_fn(|i| (GAMMA1 as i32 - centered(zi[i])) as u32);
+        let packed: Poly =
+            core::array::from_fn(|i| (GAMMA1 as i32).wrapping_sub(centered(zi[i])) as u32);
         pack_bits(&packed, 20, out);
     }
     let mut index = 0;
