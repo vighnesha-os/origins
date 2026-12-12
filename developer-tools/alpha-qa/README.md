@@ -18,7 +18,8 @@ on Linux. Elsewhere it compiles, says so, and exits non-zero.
   `-monitor none` with a monitor on a Unix socket in the tool's own temporary folder. It makes at
   most one change the test asks for, and then it becomes the real QEMU, which keeps its process
   number.
-- It reads the machine's screen four times a second through that monitor (`screendump`), and
+- It reads the machine's screen four times a second through that monitor (`screendump`), once a
+  second on a screen larger than the start file's 1280 by 800, which shows no page, and
   reads it into letters with the font's glyphs in
   [`tests/fixtures/letters.txt`](tests/fixtures/letters.txt). It compares the two pages with
   [`docs/design/ALPHA_SCREENS.md`](../../docs/design/ALPHA_SCREENS.md) letter by letter. Only the
@@ -34,7 +35,8 @@ on Linux. Elsewhere it compiles, says so, and exits non-zero.
 - A start whose last page must be read is made as `sh start.sh` makes it, in a window, with
   the stand-in keeping QEMU's window off the screen (`-display none`). A headless start ends
   within a second of its last page; this one stays on it until the tool ends it through the
-  monitor.
+  monitor. When none of a headless start's readings falls on its last page, D2 to D5 are "not
+  run" for it, not failed.
 - **It never fills the screen.** Whenever the start file asks QEMU for `full-screen=on`, the
   stand-in gives QEMU `-display none` instead, whatever its group asked for. The `fullscreen`
   group runs the start file in a terminal of its own, made by the system's `script`, and
@@ -76,8 +78,9 @@ on Linux. Elsewhere it compiles, says so, and exits non-zero.
   They are not looked for inside the project's own public address, which the package's source
   of `START-HERE.txt` gives (`developer-tools/alpha-package/src/START-HERE.txt`, read from the
   folder the tool runs in): a user name can stand in the name of a GitHub organisation.
-- **C7.** Results go to `--out`, which must be outside every worktree. Neither `results.txt` nor
-  the pictures it keeps are ever committed.
+- **C7.** Results go to `--out`, which must be outside every worktree. Beside each start's
+  terminal words, `terminal-<start>.txt`, it keeps that start's record, `record-<start>.txt`.
+  Neither `results.txt` nor the pictures and records it keeps are ever committed.
 - It opens no network port and uses no network. It writes nothing outside `--out`,
   `--into` and the system's temporary folder, where its own folders begin with `alpha-qa-` and
   are deleted.
@@ -113,7 +116,7 @@ A real run belongs inside `cargo xtask exclusive`, with each step given a time l
 | `file` | A1 (against the `.lines.txt` file beside the package, if there is one), A3, A5 |
 | `start` | One headless start: B1 and B4 without a window, E8, E9, H1 to H3, and its pages where a reading falls on them. Three starts in a window kept off the screen: C1 to C3, D1 to D5 each, G1. Then G2 and F3 |
 | `window` | B1 in a window, D7 at the window's first size, F1 ended from outside, F2 both ways, G3, G4 |
-| `machine` | B2, B3 with made-up versions, B4 as user 0, B5, B6, B7, D9, E1 to E5 |
+| `machine` | B2, B3 with made-up versions, B4 as user 0, B5, B6, B7, D9, E1 to E5. E3 and E5 never end by themselves: each is ended at its limit as a person ends it, and its terminal is read. E5 runs with `--headless`, ended by Control+C's signal, and in a window, closed through QEMU's monitor |
 | `long` | D6: the last page watched for ten minutes, with QEMU's window kept off the screen |
 | `timer` | The timer (TASKS item 267), report 5's rows. QEMU is held back 15 ms of every 20 from the kernel's measured rate (three starts) and from QEMU's first moment (five starts), the last of each without the test disk. Each must reach a last page that reads right. Two starts held back 55 ms of every 60 are written as notes and not counted: that is far slower than anything the texts promise |
 | `fullscreen` | A start that fills a Mac's screen (item 473), with QEMU's window replaced by none. Refused with `--headless` and without a terminal. Stopped before Enter by a "no", by the input's end and by Control+C. After Enter, Control+C on page 1 and on the last page. On macOS only |

@@ -303,6 +303,18 @@ impl Record {
         first.map_or(&[], |at| &self.lines[at..])
     }
 
+    /// Whether the record has its result before a panic's first line, both on the kernel's lines.
+    #[must_use]
+    pub fn result_before_panic(&self) -> bool {
+        let first = |prefix: &str| {
+            self.lines.iter().position(|line| {
+                line.strip_prefix(KERNEL)
+                    .is_some_and(|words| words.starts_with(prefix))
+            })
+        };
+        matches!((first(RESULT), first(PANIC)), (Some(result), Some(panic)) if result < panic)
+    }
+
     /// The record as text again, a line each.
     #[must_use]
     pub fn text(&self) -> String {

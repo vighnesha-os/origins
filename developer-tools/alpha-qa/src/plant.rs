@@ -147,8 +147,9 @@ pub const PLANTS: &[Plant] = &[
             with: concat!(
                 "    pub fn record(&mut self, proof: Proof, passed: bool) {\n",
                 "        if matches!(proof, Proof::Raster) {\n",
-                "            // QA plant never-ending\n",
-                "            loop {\n",
+                "            // QA plant never-ending. The condition is hidden from the compiler, or it\n",
+                "            // drops all that follows the check, and the package tool refuses the image.\n",
+                "            while core::hint::black_box(true) {\n",
                 "                core::hint::black_box(proof);\n",
                 "            }\n",
                 "        }\n"
@@ -533,6 +534,19 @@ mod tests {
         }
         assert!(find("fail-one").is_ok());
         assert!(find("everything").is_err());
+    }
+
+    #[test]
+    fn the_endless_loop_hides_its_condition_from_the_compiler() {
+        // Report 6 (TASKS item 258): `loop { black_box(proof) }` is endless to the compiler too,
+        // which then drops all that follows the rasterizer's check, and `cargo xtask package`
+        // refused the image. With its condition hidden, the code after the loop is kept.
+        let with = find("never-ending").unwrap().edits[0].with;
+        assert!(
+            with.contains("while core::hint::black_box(true) {"),
+            "{with}"
+        );
+        assert!(!with.contains("loop {"), "{with}");
     }
 
     #[test]

@@ -244,11 +244,12 @@ impl Context<'_> {
         start::unpack(&self.run.package, &self.folder(name)?)
     }
 
-    /// A start, with what its terminal said kept beside the package's folder.
+    /// A start, with what its terminal said and its record kept beside the package's folder.
     fn start(&mut self, at: &Unpacked, plan: &Plan, label: &str) -> Result<Seen> {
         let terminal = at.top.join(format!("terminal-{label}.txt"));
         self.note(&format!("start {label}: {}", describe_plan(plan)))?;
         let seen = start::start(&at.folder, plan, &self.real, &self.letters, &terminal)?;
+        keep_record(&at.folder, &at.top, label)?;
         for trouble in &seen.trouble {
             self.note(&format!("start {label}: {trouble}"))?;
         }
@@ -896,7 +897,11 @@ fn b5(cx: &mut Context<'_>, at: &Unpacked) -> Result<()> {
         let mut changed = bytes.clone();
         // One bit, in the middle of the file; in MANIFEST.txt, in its first checksum.
         let at_byte = if name == "MANIFEST.txt" {
-            original.find(|c: char| c.is_ascii_hexdigit()).unwrap_or(0)
+            let Some(at) = manifest_flip(&original) else {
+                problems.push("MANIFEST.txt: it has no checksum line to change".to_owned());
+                continue;
+            };
+            at
         } else {
             bytes.len() / 2
         };
@@ -1114,11 +1119,9 @@ fn d9(cx: &mut Context<'_>, at: &Unpacked) -> Result<()> {
                 .final_screen
                 .as_ref()
                 .map_or(0, |s| s.rows.iter().filter(|r| !r.is_empty()).count());
-            cx.check(
-                &test,
-                seen.first_page.is_none() && lines > 0,
-                format!("no page; {lines} rows of the log's lines on the screen at the end"),
-            )?;
+            let (outcome, words) =
+                d9_small(lines, seen.first_page.is_some(), seen.record.lines.len());
+            cx.add(&test, outcome, words)?;
             if larger {
                 // TASKS item 264: there the kernel's lines are the screen, and the record's
                 // failure rows under the result say why it is what it is. Read in the record.
@@ -1231,6 +1234,8 @@ fn e3_e5(cx: &mut Context<'_>, at: &Unpacked) -> Result<()> {
         let mut plan = Plan::headless();
         plan.change = Change::Cpu(cpu.to_owned());
         plan.limit = Duration::from_secs(60);
+        // A start the kernel refuses never ends by itself: Control+C ends it, as a tester would.
+        plan.at_limit = Some(Ending::Interrupt);
         let seen = cx.start(at, &plan, &format!("e3-{cpu}"))?;
         let banners = seen
             .record
@@ -1246,7 +1251,18 @@ fn e3_e5(cx: &mut Context<'_>, at: &Unpacked) -> Result<()> {
         cx.check(
             test,
             banners == 1 && says && seen.record.kernel().next().is_none(),
-            format!("with -cpu {cpu}: {}", describe_end(&seen)),
+            format!(
+                "with -cpu {cpu}: {}{}",
+                describe_end(&seen),
+                if seen.timed_out {
+                    format!(
+                        "; ended by Control+C's signal, the terminal then said {:?}",
+                        last_words(&seen.terminal)
+                    )
+                } else {
+                    String::new()
+                }
+            ),
         )?;
     }
     let mut plan = Plan::headless();
@@ -1266,24 +1282,47 @@ fn e3_e5(cx: &mut Context<'_>, at: &Unpacked) -> Result<()> {
         on_screen && !calm && seen.record.kernel().any(|l| l.contains("SMAP")),
         format!("without SMAP: {}", describe_end(&seen)),
     )?;
+    let says = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        ["too little memory", "not enough memory", "more memory"]
+            .iter()
+            .any(|w| text.contains(w))
+    };
+    let names = |named: bool| {
+        if named {
+            "names it"
+        } else {
+            "does not name it"
+        }
+    };
     for mib in [64, 96] {
-        let mut plan = Plan::headless();
-        plan.change = Change::Memory(mib);
-        plan.limit = Duration::from_secs(120);
-        let seen = cx.start(at, &plan, &format!("e5-{mib}"))?;
-        let says = |text: &str| {
-            let text = text.to_ascii_lowercase();
-            ["too little memory", "not enough memory", "more memory"]
-                .iter()
-                .any(|w| text.contains(w))
-        };
-        let names = seen.final_screen.as_ref().is_some_and(|s| says(&s.text()))
-            && says(&seen.record.text());
-        cx.check(
-            &format!("E5, {mib} MiB"),
-            names && !seen.timed_out,
-            format!("with {mib} MiB: {}", describe_end(&seen)),
-        )?;
+        for (way, plan) in e5_plans(mib) {
+            let short = if plan.options.is_empty() {
+                "window"
+            } else {
+                "headless"
+            };
+            let seen = cx.start(at, &plan, &format!("e5-{mib}-{short}"))?;
+            let record = says(&seen.record.text());
+            let screen = seen.final_screen.as_ref().is_some_and(|s| says(&s.text()));
+            let terminal = says(&seen.terminal);
+            cx.check(
+                &format!("E5, {mib} MiB, {way}"),
+                record && terminal,
+                format!(
+                    "with {mib} MiB: the record {}, the screen at the end {}, and the terminal {}{}; its last words {:?}",
+                    names(record),
+                    names(screen),
+                    names(terminal),
+                    if seen.timed_out {
+                        ", once the start was ended at its limit as a person ends it"
+                    } else {
+                        ""
+                    },
+                    last_words(&seen.terminal)
+                ),
+            )?;
+        }
     }
     Ok(())
 }
@@ -1368,7 +1407,7 @@ fn faults_group(cx: &mut Context<'_>) -> Result<()> {
             .is_some_and(|s| s.text().contains("panic"));
         let page = seen.final_screen.as_ref().map(|s| screens::kind(&s.rows));
         let when_ok = if has("panic-page-two") {
-            seen.last_page.is_some()
+            panicked_on_page_two(seen.last_page.is_some(), &seen.record)
         } else {
             seen.last_page.is_none()
         };
@@ -1535,6 +1574,35 @@ fn timing(cx: &mut Context<'_>, seens: &[Seen]) -> Result<()> {
     )
 }
 
+/// D2 for one start: page 1, just before the picture, has its six rows, and a last page came
+/// after it. `raced` is the case in which D3 to D5 are not run: a headless start that ended by
+/// itself, its record finished, with no reading standing still on its last page. There, a last
+/// page that no reading caught says nothing of page 1, and D2 is not run either (report 7,
+/// TASKS item 258).
+fn d2(rows_there: bool, last_page_seen: bool, raced: bool) -> (Outcome, &'static str) {
+    if !rows_there {
+        (
+            Outcome::Failed,
+            "page 1 just before the picture lacks a row",
+        )
+    } else if last_page_seen {
+        (
+            Outcome::Passed,
+            "page 1 stayed until the picture, with its six rows; the marks came one by one (C2)",
+        )
+    } else if raced {
+        (
+            Outcome::NotRun,
+            "page 1 had its six rows; the start ended by itself within a second of its last page, and no reading fell on that page (D3 to D5)",
+        )
+    } else {
+        (
+            Outcome::Failed,
+            "page 1 had its six rows, and no last page came after it",
+        )
+    }
+}
+
 /// D1 to D5 for one start. `ends_by_itself` says it is a headless start, whose last page
 /// stands less than a second before the start file ends QEMU.
 fn pages(cx: &mut Context<'_>, seen: &Seen, label: &str, ends_by_itself: bool) -> Result<()> {
@@ -1568,21 +1636,10 @@ fn pages(cx: &mut Context<'_>, seen: &Seen, label: &str, ends_by_itself: bool) -
         .iter()
         .all(|r| s.rows.iter().any(|row| row.trim_start().starts_with(r)))
     });
-    let (stayed, why) = if !rows_there {
-        (false, "page 1 just before the picture lacks a row")
-    } else if seen.last_page.is_none() {
-        (
-            false,
-            "page 1 had its six rows, and no last page came after it",
-        )
-    } else {
-        (
-            true,
-            "page 1 stayed until the picture, with its six rows; the marks came one by one (C2)",
-        )
-    };
-    cx.check(&format!("D2{label}"), stayed, why.to_owned())?;
-    if !seen.last_settled && ends_by_itself && seen.record.finished() {
+    let raced = !seen.last_settled && ends_by_itself && seen.record.finished();
+    let (outcome, why) = d2(rows_there, seen.last_page.is_some(), raced);
+    cx.add(&format!("D2{label}"), outcome, why)?;
+    if raced {
         let why = format!(
             "the start ended by itself within a second of its last page, and no reading (at least every {:.2} s) stood still on it: none after the record's last line, and no two in a row the same{}",
             seen.slowest.as_secs_f64(),
@@ -1668,6 +1725,16 @@ fn pages(cx: &mut Context<'_>, seen: &Seen, label: &str, ends_by_itself: bool) -
     Ok(())
 }
 
+/// The order in which the last page lists the failed checks: the verdict's, which is the boot's,
+/// with "speculation controls" last, as the screens' page has it ("Each failure").
+fn page_order(failed: &[String]) -> Vec<&str> {
+    let (last, rest): (Vec<&str>, Vec<&str>) = failed
+        .iter()
+        .map(String::as_str)
+        .partition(|name| name.split(" (").next() == Some("speculation controls"));
+    rest.into_iter().chain(last).collect()
+}
+
 /// D4: the last page against the record.
 fn against_record(record: &Record, page: &Last) -> Vec<String> {
     let mut problems = Vec::new();
@@ -1683,15 +1750,14 @@ fn against_record(record: &Record, page: &Last) -> Vec<String> {
         .filter_map(|(head, _)| head.strip_prefix("FAILED: "))
         .map(|name| name.strip_suffix(" (expected here)").unwrap_or(name))
         .collect();
-    let named: Vec<&str> = verdict
-        .failed
-        .iter()
-        .map(String::as_str)
+    let named: Vec<&str> = page_order(&verdict.failed)
+        .into_iter()
         .take(shown.len())
         .collect();
     if shown != named {
         problems.push(format!(
-            "the FAILED rows are {shown:?}, the record's failed checks {:?}",
+            "the FAILED rows are {shown:?}, the record's failed checks in the page's order {:?} (its verdict: {:?})",
+            page_order(&verdict.failed),
             verdict.failed
         ));
     }
@@ -2350,5 +2416,244 @@ fn describe_end(seen: &Seen) -> String {
                 }
             )
         }
+    }
+}
+
+/// Where B5 changes one byte of `MANIFEST.txt`: the first digit of its first checksum line, so
+/// the line still reads as a checksum and the start file must name the file it is for. The lines
+/// before it are comments, which the start file does not read: a letter changed there changes
+/// nothing that it checks (report 6, TASKS item 258).
+fn manifest_flip(text: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        if body.split_once("  ").is_some_and(|(hash, name)| {
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty()
+        }) {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
+}
+
+/// D9 on a screen with no pages: `lines` rows of text on the screen at the end, whether page 1
+/// came, and how many lines the record has. A screen that stays black while the record stays
+/// empty is QEMU's firmware giving nothing at that size, so the package was never reached: not
+/// run, and no failure of the package (report 6, TASKS item 258: 640 by 360).
+fn d9_small(lines: usize, page: bool, record_lines: usize) -> (Outcome, String) {
+    if lines == 0 && !page && record_lines == 0 {
+        return (
+            Outcome::NotRun,
+            "QEMU's firmware left the screen black and wrote no line, so the package was never reached at this size".to_owned(),
+        );
+    }
+    (
+        if !page && lines > 0 {
+            Outcome::Passed
+        } else {
+            Outcome::Failed
+        },
+        format!("no page; {lines} rows of the log's lines on the screen at the end"),
+    )
+}
+
+/// Keeps the record that a start in `folder` left, beside its terminal's words in `top`, as
+/// `record-<label>.txt`. Starts share a folder, and each moves the record before it aside, so
+/// without this only the last two of a group are left (report 6, TASKS item 258). `top` lies in
+/// the results' folder (C7). A start that wrote no record keeps nothing.
+fn keep_record(folder: &Path, top: &Path, label: &str) -> Result<Option<PathBuf>> {
+    let record = folder.join("intuence-log.txt");
+    if !record.is_file() {
+        return Ok(None);
+    }
+    let kept = top.join(format!("record-{label}.txt"));
+    std::fs::copy(&record, &kept)?;
+    Ok(Some(kept))
+}
+
+/// E5's starts with `mib` MiB, each with how it is made. The kernel stops and the start never ends
+/// by itself, so each is ended at its limit as a person ends it, and its terminal then shows what
+/// a tester reads: with `--headless` by Control+C's signal, and in a window, kept off the screen,
+/// by closing it through QEMU's monitor.
+fn e5_plans(mib: u32) -> Vec<(&'static str, Plan)> {
+    let ways = [
+        ("with --headless", Plan::headless(), Ending::Interrupt),
+        ("in a window", Plan::off_screen(), Ending::Quit),
+    ];
+    ways.into_iter()
+        .map(|(way, mut plan, ending)| {
+            plan.change = Change::Memory(mib);
+            plan.limit = Duration::from_secs(120);
+            plan.at_limit = Some(ending);
+            (way, plan)
+        })
+        .collect()
+}
+
+/// E7 with a panic once the last page is up: whether the page was up when the kernel panicked.
+/// A reading of the screen shows it, or else the record: the kernel draws the last page and then
+/// writes its result (`framekernel/src/alpha.rs`, `finished`), so a result before the panic's first
+/// line means the page had been drawn. The panic can follow at once, before any reading.
+fn panicked_on_page_two(last_page_seen: bool, record: &Record) -> bool {
+    last_page_seen || record.result_before_panic()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn d9_is_not_run_where_the_firmware_gives_nothing() {
+        // Report 6 (TASKS item 258): at 640 by 360, QEMU's firmware left the screen black and
+        // wrote no line in 150 s, so the package was never reached; the tool counted a failure.
+        assert_eq!(d9_small(0, false, 0).0, Outcome::NotRun);
+        assert_eq!(d9_small(8, false, 520).0, Outcome::Passed);
+        assert_eq!(d9_small(0, false, 520).0, Outcome::Failed);
+        assert_eq!(d9_small(25, true, 520).0, Outcome::Failed);
+    }
+
+    #[test]
+    fn d2_is_not_run_where_the_last_page_fell_between_readings() {
+        // Report 7 (TASKS item 258): the headless start ended within a second of its last page,
+        // and no reading fell on that page. D3 to D5 were not run, and D2 said FAILED.
+        assert_eq!(d2(true, false, true).0, Outcome::NotRun);
+        assert_eq!(d2(true, false, false).0, Outcome::Failed);
+        assert_eq!(d2(true, true, true).0, Outcome::Passed);
+        assert_eq!(d2(true, true, false).0, Outcome::Passed);
+        assert_eq!(d2(false, false, true).0, Outcome::Failed);
+        assert_eq!(d2(false, true, false).0, Outcome::Failed);
+    }
+
+    #[test]
+    fn d4_reads_the_failures_in_the_pages_order() {
+        // TASKS item 302's run of the fail-one plant: the verdict is in boot order, and the
+        // last page has "speculation controls" last (the screens' page, "Each failure").
+        let result =
+            "85 of 87 checks passed. 2 FAILED (1 of them expected here). Please report it.";
+        let record = Record::parse(
+            format!(
+                "intuence-kernel: boot verdict: degraded: 85 of 87 proofs passed; failed: speculation controls, rasterizer\n\
+                 intuence-kernel: alpha: RESULT: {result}\n"
+            )
+            .as_bytes(),
+        );
+        let page = |heads: &[&str]| Last {
+            result: result.to_owned(),
+            rows: Vec::new(),
+            failures: heads
+                .iter()
+                .map(|h| ((*h).to_owned(), Vec::new()))
+                .collect(),
+            closing: Vec::new(),
+        };
+        let as_the_page_has_it = page(&[
+            "FAILED: rasterizer",
+            "FAILED: speculation controls (expected here)",
+        ]);
+        assert_eq!(
+            against_record(&record, &as_the_page_has_it),
+            Vec::<String>::new()
+        );
+        // Controls: the boot's order on the page breaks the page's rule, and a row for a check
+        // that did not fail is wrong in any order.
+        let in_boot_order = page(&[
+            "FAILED: speculation controls (expected here)",
+            "FAILED: rasterizer",
+        ]);
+        assert_eq!(against_record(&record, &in_boot_order).len(), 1);
+        let another = page(&[
+            "FAILED: NVMe",
+            "FAILED: speculation controls (expected here)",
+        ]);
+        assert_eq!(against_record(&record, &another).len(), 1);
+    }
+
+    #[test]
+    fn each_starts_record_is_kept() {
+        // Report 6 (TASKS item 258): starts share a folder, and each moves the record before it
+        // aside, so only the last two of a group were left to read.
+        let top =
+            std::env::temp_dir().join(format!("alpha-qa-groups-{}-record", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let folder = top.join("package");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(keep_record(&folder, &top, "e5-64-headless").unwrap(), None);
+        std::fs::write(
+            folder.join("intuence-log.txt"),
+            "intuence-kernel: one line\n",
+        )
+        .unwrap();
+        let kept = keep_record(&folder, &top, "e5-64-headless")
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept, top.join("record-e5-64-headless.txt"));
+        assert_eq!(
+            std::fs::read_to_string(&kept).unwrap(),
+            "intuence-kernel: one line\n"
+        );
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn e5_ends_each_start_as_a_person_does() {
+        // Report 6 (TASKS item 258): a start that never ended was ended at its limit by SIGTERM,
+        // so the terminal never showed what Control+C or closing the window gives a tester.
+        let plans = e5_plans(64);
+        let ways: Vec<(&str, Option<Ending>, bool)> = plans
+            .iter()
+            .map(|(way, plan)| (*way, plan.at_limit, plan.options.is_empty()))
+            .collect();
+        assert_eq!(
+            ways,
+            [
+                ("with --headless", Some(Ending::Interrupt), false),
+                ("in a window", Some(Ending::Quit), true)
+            ]
+        );
+        assert!(
+            plans
+                .iter()
+                .all(|(_, plan)| matches!(plan.change, Change::Memory(64)))
+        );
+    }
+
+    #[test]
+    fn a_panic_after_the_last_page_is_known_from_the_record() {
+        // Report 6 (TASKS item 258): the panic came at once after the page was drawn, so no
+        // reading fell on the page, and the tool counted E7 as failed.
+        let record = Record::parse(
+            b"intuence-kernel: alpha: RESULT: 86 of 87 checks passed. 1 FAILED, as expected here.\n\
+              intuence-kernel: panic: panicked at framekernel/src/alpha.rs:231:5:\n\
+              QA plant panic-page-two\n",
+        );
+        assert!(panicked_on_page_two(false, &record));
+        let while_starting =
+            Record::parse(b"intuence-kernel: panic: panicked at framekernel/src/x.rs:1:1:\n");
+        assert!(!panicked_on_page_two(false, &while_starting));
+        assert!(panicked_on_page_two(true, &Record::default()));
+    }
+
+    /// A manifest as `cargo xtask package` writes it: comment lines, then a checksum a line.
+    const MANIFEST: &str = concat!(
+        "# Intuence Operating System 0.1.0-dev, build 0, a development snapshot that is not for publication\n",
+        "# Source: commit 85eac19d9eedb08fe6c834b274a599897cdd84e4\n",
+        "# Below, the SHA-256 of every other file. A checksum shows a damaged file, not a forged one.\n",
+        "a3da613e0b9124f04d3b8bc1355a807f922533ef5e3bdcedd2e8ebe55476c33d  START-HERE.txt\n",
+        "759f11aa50722703c3b90d194bfdb6a95af91bb0ecaade81c561add8f153f022  start.cmd\n",
+    );
+
+    #[test]
+    fn b5_changes_a_digit_of_the_manifests_first_checksum() {
+        // Report 6 (TASKS item 258): the first hexadecimal letter of the file was a letter of the
+        // product's name in a comment, which the start file rightly does not read.
+        let at = manifest_flip(MANIFEST).unwrap();
+        let line = MANIFEST[..at].rsplit('\n').next().unwrap();
+        assert!(
+            line.is_empty(),
+            "the change is inside a line, after {line:?}"
+        );
+        assert!(MANIFEST[at..].starts_with("a3da613e"));
+        assert_eq!(manifest_flip("# comments only\n"), None);
     }
 }

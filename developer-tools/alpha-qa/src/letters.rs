@@ -246,7 +246,48 @@ mod tests {
         for letter in "Intuence Operating System 0.1.0-dev, build 0 .X? RESULT: 86 of 87".chars() {
             assert!(letters.glyph(letter).is_some(), "{letter:?}");
         }
-        assert!(letters.glyph('j').is_none());
+        assert!(letters.glyph('j').is_some());
+        assert!(letters.glyph('\u{a7}').is_none());
+    }
+
+    /// The kernel's console font, `framekernel/src/font.rs`, read when the test runs and never
+    /// compiled in: each printable ASCII glyph of its sheet, with its letter.
+    fn font() -> Vec<(char, Glyph)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source = std::fs::read_to_string(root.join("framekernel/src/font.rs")).unwrap();
+        let sheet = &source[source.find("const SHEET").unwrap()..];
+        let sheet = &sheet[..sheet.find("];").unwrap()];
+        let rows: Vec<&str> = sheet
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect();
+        assert_eq!(rows.len(), 12 * HEIGHT);
+        (0..95u8)
+            .map(|cell| {
+                let (band, k) = (usize::from(cell / 8), usize::from(cell % 8));
+                let mut glyph: Glyph = 0;
+                for row in 0..HEIGHT {
+                    let pixels = rows[band * HEIGHT + row].split(' ').nth(k).unwrap();
+                    for (column, pixel) in pixels.chars().enumerate() {
+                        if pixel == '#' {
+                            glyph |= 1 << (row * WIDTH + column);
+                        }
+                    }
+                }
+                (char::from(0x20 + cell), glyph)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_table_has_every_printable_glyph_of_the_font() {
+        // Report 6 (TASKS item 258): rows read "rasteri?er" and "ob?ects", since the table had 73
+        // of the font's 95 printable glyphs. The font's replacement glyph, drawn for any byte it
+        // has no glyph for, stays out of the table: a cell drawn with it is named as unknown.
+        let letters = letters();
+        for (letter, glyph) in font() {
+            assert_eq!(letters.glyph(letter), Some(glyph), "{letter:?}");
+        }
     }
 
     #[test]

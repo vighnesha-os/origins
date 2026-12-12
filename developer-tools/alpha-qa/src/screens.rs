@@ -19,6 +19,8 @@ pub const DOCUMENT: &str = "docs/design/ALPHA_SCREENS.md";
 const FIRST_FIXED: usize = 18;
 /// The note that may stand beside a progress row.
 const NOTE: &str = "One X is expected in this row.";
+/// What the last page's result row begins with.
+const RESULT: &str = "  RESULT: ";
 
 /// Which page a screen holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +85,7 @@ pub fn kind(rows: &[String]) -> Kind {
         .is_some_and(|row| row.starts_with("  Intuence Operating System "))
     {
         Kind::Other
-    } else if starts("  RESULT: ") {
+    } else if starts(RESULT) {
         Kind::Last
     } else if starts("  Running ") {
         Kind::First
@@ -184,7 +186,19 @@ impl Screens {
     pub fn check_last(&self, rows: &[String]) -> std::result::Result<Last, Vec<String>> {
         let mut problems = Vec::new();
         let (a, mut last) = (&self.cases[0], Last::default());
-        let row = |i: usize| rows.get(i).map_or("", String::as_str);
+        // A result longer than its row goes on in the next one, under its first letter (the
+        // screens' page, on the four new results). The rows after it then stand one lower: `at`
+        // gives the row on the screen of the page's row `i`, as case (a) numbers it.
+        let under = " ".repeat(RESULT.len());
+        let wrap = usize::from(
+            rows.get(2).is_some_and(|r| r.starts_with(RESULT))
+                && rows.get(3).is_some_and(|r| {
+                    r.strip_prefix(under.as_str())
+                        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(' '))
+                }),
+        );
+        let at = |i: usize| if i >= 3 { i + wrap } else { i };
+        let row = |i: usize| rows.get(at(i)).map_or("", String::as_str);
         if !same(&a[0], row(0), true) {
             problems.push(format!("row 1: {:?}, not {:?}", row(0), a[0]));
         }
@@ -192,17 +206,20 @@ impl Screens {
             if !row(i).is_empty() {
                 problems.push(format!(
                     "row {}: {:?}, where the page has an empty row",
-                    i + 1,
+                    at(i) + 1,
                     row(i)
                 ));
             }
         }
-        match row(2).strip_prefix("  RESULT: ") {
+        match row(2).strip_prefix(RESULT) {
+            Some(result) if wrap == 1 => {
+                last.result = format!("{result} {}", rows[3].trim_start());
+            }
             Some(result) => last.result = result.to_owned(),
             None => problems.push(format!("row 3: {:?}, not the result", row(2))),
         }
         if row(4) != a[4] {
-            problems.push(format!("row 5: {:?}, not {:?}", row(4), a[4]));
+            problems.push(format!("row {}: {:?}, not {:?}", at(4) + 1, row(4), a[4]));
         }
         // The status rows: their names in the order of case (a), each with its words, the
         // picture's row only if the build has one.
@@ -216,7 +233,7 @@ impl Screens {
                 if name == "Picture" {
                     continue;
                 }
-                problems.push(format!("row {}: {seen:?}, not the row {name:?}", i + 1));
+                problems.push(format!("row {}: {seen:?}, not the row {name:?}", at(i) + 1));
                 i += 1;
                 continue;
             }
@@ -224,7 +241,7 @@ impl Screens {
             if words != &template[text_at..] && !self.has(words) {
                 problems.push(format!(
                     "row {}: the words {words:?} are not on the screens' page",
-                    i + 1
+                    at(i) + 1
                 ));
             }
             last.rows.push((name.to_owned(), words.to_owned()));
@@ -233,7 +250,7 @@ impl Screens {
         if !row(i).is_empty() {
             problems.push(format!(
                 "row {}: {:?}, where the page has an empty row",
-                i + 1,
+                at(i) + 1,
                 row(i)
             ));
         }
@@ -245,7 +262,11 @@ impl Screens {
                 .iter()
                 .any(|p| head.starts_with(p));
             if !named {
-                problems.push(format!("row {}: {:?}, not a failure's row", i + 1, row(i)));
+                problems.push(format!(
+                    "row {}: {:?}, not a failure's row",
+                    at(i) + 1,
+                    row(i)
+                ));
             }
             i += 1;
             let mut text = Vec::new();
@@ -253,7 +274,7 @@ impl Screens {
                 if !self.has(words) {
                     problems.push(format!(
                         "row {}: the words {words:?} are not on the screens' page",
-                        i + 1
+                        at(i) + 1
                     ));
                 }
                 text.push(words.to_owned());
@@ -273,7 +294,7 @@ impl Screens {
             .map(|t| t.as_str())
             .filter(|t| !t.contains("\"degraded\""))
             .collect();
-        let seen: Vec<&str> = rows[i.min(rows.len())..]
+        let seen: Vec<&str> = rows[at(i).min(rows.len())..]
             .iter()
             .map(String::as_str)
             .take_while(|r| !r.is_empty())
@@ -300,7 +321,7 @@ impl Screens {
             }
         }
         last.closing = seen.iter().map(|r| (*r).to_owned()).collect();
-        let after = i + seen.len();
+        let after = at(i) + seen.len();
         for (n, extra) in rows.iter().enumerate().skip(after) {
             if !extra.is_empty() {
                 problems.push(format!(
@@ -459,6 +480,27 @@ mod tests {
             "Not tested. No disk of a kind it knows was found."
         );
         last[8] = "  Disk       Not tested. No disk was found.".to_owned();
+        assert!(screens.check_last(&last).is_err());
+    }
+
+    #[test]
+    fn a_result_longer_than_its_row_goes_on_in_the_next() {
+        // The screens' page: the four new results are longer than their row, so each goes on in
+        // the next. Report 6 (TASKS item 258) found five planted failures read as wrong pages.
+        let screens = Screens::parse(&document()).unwrap();
+        let mut last = screens.cases[0].clone();
+        last[2] = "  RESULT: 85 of 87 checks passed. 2 FAILED (1 of them expected here). Please"
+            .to_owned();
+        last.insert(3, "          report it.".to_owned());
+        let read = screens.check_last(&last).unwrap();
+        assert_eq!(
+            read.result,
+            "85 of 87 checks passed. 2 FAILED (1 of them expected here). Please report it."
+        );
+        assert_eq!(read.rows.len(), 6);
+        // A row that does not stand under the result is no part of it.
+        let mut last = screens.cases[0].clone();
+        last.insert(3, "  report it.".to_owned());
         assert!(screens.check_last(&last).is_err());
     }
 

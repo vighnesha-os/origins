@@ -23,6 +23,8 @@ const EVERY: Duration = Duration::from_millis(250);
 /// How often it is read while a last page has not yet stood still: a headless start ends
 /// within a second of the record's last line, and one reading after that line is enough.
 const QUICKLY: Duration = Duration::from_millis(50);
+/// How often a screen larger than the start file's own 1280 by 800 is read (D9).
+const LARGE: Duration = Duration::from_secs(1);
 /// How long a start that stays is watched once its record has its last line, if no last page
 /// comes: the last page is up within a moment of that line.
 const AFTER_LAST: Duration = Duration::from_secs(10);
@@ -132,6 +134,9 @@ pub struct Plan {
     pub answer: Option<Answer>,
     /// How a start that stays on its last page is ended once it has been watched for `stay`.
     pub leave: Ending,
+    /// How a start that is still running at its limit is ended first, as a person would end it,
+    /// before its group is ended. `None` ends the group at once.
+    pub at_limit: Option<Ending>,
 }
 
 impl Plan {
@@ -154,6 +159,7 @@ impl Plan {
             hold: None,
             answer: None,
             leave: Ending::Quit,
+            at_limit: None,
         }
     }
 
@@ -408,6 +414,7 @@ fn watched(
         let now = Instant::now();
         if now - since > plan.limit {
             seen.timed_out = true;
+            ending = plan.at_limit;
             break;
         }
         // The answer, once the start file has asked for Enter in its terminal.
@@ -482,11 +489,10 @@ fn watched(
             ending = Some(how);
             break;
         }
-        let every = if seen.last_page.is_some() && !seen.last_settled {
-            QUICKLY
-        } else {
-            EVERY
-        };
+        let every = reading_every(
+            seen.screen_size,
+            seen.last_page.is_some() && !seen.last_settled,
+        );
         std::thread::sleep(every.saturating_sub(now.elapsed()));
     }
     // QEMU is no longer held back from here, however the start ends: the holder sends its last
@@ -547,6 +553,21 @@ fn watched(
         .map(|t| t.lines().map(str::to_owned).collect())
         .unwrap_or_default();
     Ok(seen)
+}
+
+/// How long to wait between two readings of a screen of `size`: quickly while a last page settles,
+/// and once a second on a screen larger than the start file's 1280 by 800, which shows no page,
+/// only the kernel's lines. Each reading of such a screen is a picture of 6 MB, and four a second
+/// kept the Mac busy enough for the kernel to leave a timing check not measured (report 6,
+/// TASKS item 258).
+fn reading_every(size: Option<(usize, usize)>, settling: bool) -> Duration {
+    if settling {
+        QUICKLY
+    } else if size.is_some_and(|(width, height)| width > 1280 || height > 800) {
+        LARGE
+    } else {
+        EVERY
+    }
 }
 
 /// One picture of the screen, and when it was taken.
@@ -889,6 +910,19 @@ fn describe(screen: &Screen) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_larger_than_the_pages_is_read_less_often() {
+        // Report 6 (TASKS item 258): four readings a second of a 1920 by 1080 screen, 6 MB each,
+        // kept the Mac busy enough for the kernel to leave a timing check not measured.
+        assert_eq!(
+            reading_every(Some((1920, 1080)), false),
+            Duration::from_secs(1)
+        );
+        assert_eq!(reading_every(Some((1280, 800)), false), EVERY);
+        assert_eq!(reading_every(None, false), EVERY);
+        assert_eq!(reading_every(Some((1280, 800)), true), QUICKLY);
+    }
 
     #[test]
     fn the_lines_before_enter_are_the_screens_pages() {
