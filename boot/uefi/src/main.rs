@@ -38,6 +38,7 @@ use intuence_boot_info::{
     BOOT_SECRET_LEN, BOOT_SEED_LEN, BootInfo, CitRoot, EarlyUart, FLAG_KASLR, Framebuffer,
     KernelSegment, MAX_CIT_ROOTS, MAX_KERNEL_SEGMENTS, MemoryRegion,
 };
+use intuence_boot_uefi::baseline;
 #[cfg(intuence_bench)]
 use intuence_boot_uefi::bench;
 use intuence_boot_uefi::console::ConOut;
@@ -114,6 +115,12 @@ pub unsafe extern "efiapi" fn efi_main(image: Handle, system_table: *const Syste
     }
     #[cfg(intuence_stack_measure)]
     measure::say_calibration(&mut out);
+    // CLAUDE.md §14 (decision item 123; TASKS item 22): a processor below x86-64-v3 is refused
+    // before the kernel is read, in every build of the loader, while the firmware's console can
+    // still say what it lacks (`baseline`).
+    if let Some(below) = baseline::BelowBaseline::of(&processor_cpuid()) {
+        return fail(&mut out, Status::UNSUPPORTED, format_args!("{below}"));
+    }
     // TASKS item 128 (decision item 347, ADR-0002 Amendment 5): a minimal-mode bench build does
     // only what the mode lists.
     #[cfg(intuence_bench_minimal)]
@@ -2484,6 +2491,20 @@ fn cpuid(leaf: u32) -> [u32; 4] {
         );
     }
     [eax, ebx, ecx, edx]
+}
+
+/// The CPUID leaves the baseline is judged by, read as the kernel reads them
+/// (`intuence_frame::cpu::gather_cpuid`): a leaf above the largest the processor reports is read
+/// all the same, and the decoder does not use it.
+fn processor_cpuid() -> intuence_cpu_features::Cpuid {
+    intuence_cpu_features::Cpuid {
+        leaf1: cpuid(1),
+        leaf7: cpuid(7),
+        leaf_d0: cpuid(0x0D),
+        ext1: cpuid(0x8000_0001),
+        max_basic: cpuid(0)[0],
+        max_ext: cpuid(0x8000_0000)[0],
+    }
 }
 
 /// Whether the processor supports the execute-disable bit.

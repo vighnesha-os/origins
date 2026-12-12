@@ -580,6 +580,8 @@ const FREESTANDING_LIBS: &[&str] = &[
     "intuence-sync",
     "vnbf-verify",
     "intuence-paging",
+    // The CPU feature decoder the loader and the kernel share (TASKS item 22).
+    "intuence-cpu-features",
     // The 2D renderer of the kernel's rasterizer proof and of the UI (ADR-0021 G5; TASKS item 237).
     "intuence-rendering",
     // The US keyboard layout above the kernel (ADR-0022 I3; TASKS item 289, K1): the kernel's

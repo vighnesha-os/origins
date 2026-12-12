@@ -1,10 +1,12 @@
 //! CPU feature discovery (CLAUDE.md §24: CPU feature discovery, FPU/SIMD state; §14: the
 //! `x86-64-v3` baseline), decoded from raw CPUID and XCR0 values so it is tested on the
-//! host. The kernel (`src/cpu.rs`) runs CPUID and reports; this module decides what the
-//! bits mean.
+//! host. The kernel (`intuence-frame`'s `cpu.rs`) and the UEFI loader run CPUID; this crate
+//! decides what the bits mean, so the two judge the baseline by one table. It was the module
+//! `intuence_frame::features` until TASKS item 22, and the framework re-exports it by that name.
 //!
 //! References: Intel SDM Vol. 2A, CPUID (leaf 1, leaf 7 sub-leaf 0, leaf 0Dh sub-leaves 0
 //! and 1); AMD64 APM Vol. 3; the x86-64 microarchitecture levels (the psABI supplement).
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 /// The CPUID leaves this module decodes, as the kernel read them.

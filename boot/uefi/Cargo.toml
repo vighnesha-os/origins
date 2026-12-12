@@ -30,6 +30,8 @@ developer-mode = ["test-trust-store"]
 [dependencies]
 intuence-version.workspace = true
 intuence-boot-info.workspace = true
+# The CPU feature decoder the kernel judges the baseline by (TASKS item 22).
+intuence-cpu-features.workspace = true
 intuence-spcr.workspace = true
 # The ACPI header's one implementation, run on the SPCR before it is parsed (TASKS item 84).
 intuence-acpi-tables.workspace = true

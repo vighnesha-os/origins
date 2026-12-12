@@ -40,7 +40,9 @@ pub mod cpumap;
 pub mod descriptors;
 pub mod dmar;
 pub mod domains;
-pub mod features;
+/// The CPU feature decoder, a crate of its own since TASKS item 22 so that the loader judges the
+/// baseline by the same table; its path here is unchanged.
+pub use intuence_cpu_features as features;
 pub mod frames;
 pub mod heap;
 pub mod hfi;

@@ -93,6 +93,7 @@ version = "0.0.0"
 dependencies = [
  "intuence-acpi-tables",
  "intuence-boot-info",
+ "intuence-cpu-features",
  "intuence-crypto",
  "intuence-paging",
  "intuence-random",
@@ -102,6 +103,10 @@ dependencies = [
  "vnbf-merkle",
  "vnbf-verify",
 ]
+
+[[package]]
+name = "intuence-cpu-features"
+version = "0.0.0"
 
 [[package]]
 name = "intuence-crypto"
@@ -118,6 +123,7 @@ dependencies = [
  "intuence-abi",
  "intuence-acpi-tables",
  "intuence-boot-info",
+ "intuence-cpu-features",
  "intuence-paging",
  "intuence-random",
  "intuence-sync",

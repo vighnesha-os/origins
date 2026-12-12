@@ -271,6 +271,8 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("intuence-boot-info", &["intuence-spcr", "intuence-version"]),
     ("intuence-abi", &["intuence-version"]),
     ("intuence-sync", &[]),
+    // The CPU feature decoder, which the loader shares (TASKS item 22).
+    ("intuence-cpu-features", &[]),
     ("intuence-crypto", &[]),
     ("intuence-random", &["intuence-crypto"]),
     // VNBF's page hashes and their root, which the Code Integrity Table computes again (ADR-0002
@@ -292,6 +294,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "intuence-abi",
             "intuence-acpi-tables",
             "intuence-boot-info",
+            "intuence-cpu-features",
             "intuence-crypto",
             "intuence-paging",
             "intuence-random",
@@ -308,6 +311,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "intuence-acpi-tables",
             "intuence-aml",
             "intuence-boot-info",
+            "intuence-cpu-features",
             "intuence-crypto",
             "intuence-frame",
             "intuence-paging",

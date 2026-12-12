@@ -28,6 +28,7 @@ members = [
     "firmware/acpi/tables",
     "framekernel",
     "framekernel/frame",
+    "framekernel/features",
     "framekernel/frame/sync",
     "framekernel/paging",
     "ui/rendering",
@@ -81,6 +82,7 @@ default-members = [
     "firmware/acpi/spcr",
     "firmware/acpi/tables",
     "framekernel/frame",
+    "framekernel/features",
     "framekernel/frame/sync",
     "framekernel/paging",
     "ui/rendering",
@@ -113,6 +115,7 @@ intuence-acpi-tables = { path = "firmware/acpi/tables" }
 intuence-spcr = { path = "firmware/acpi/spcr" }
 intuence-aml = { path = "firmware/acpi/aml" }
 intuence-boot-info = { path = "boot/info" }
+intuence-cpu-features = { path = "framekernel/features" }
 intuence-crypto = { path = "security/crypto" }
 intuence-random = { path = "security/random" }
 vnbf-format = { path = "runtime/vnbf/format" }

@@ -1,0 +1,10 @@
+[package]
+name = "intuence-cpu-features"
+description = "Intuence Operating System's x86-64 CPU feature decoder (no_std, safe), shared by the UEFI loader and the Framekernel"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
