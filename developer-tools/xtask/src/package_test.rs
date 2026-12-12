@@ -105,6 +105,68 @@ const LOOKS: usize = 3;
 /// E3; TASKS item 338).
 const BELOW_THE_BASELINE: &str = "Nehalem";
 
+/// The start file that the package's own way to start runs on this computer: `start.cmd` on Windows, `start.sh`
+/// elsewhere ([`system::opened`]).
+const START_FILE: &str = if cfg!(windows) {
+    "start.cmd"
+} else {
+    "start.sh"
+};
+
+/// The changes that give the machine 64 MiB in place of its [`MEMORY_MIB`] (QA's E5), as the start file `name` writes
+/// the options: its line of `-m`, in that file's own form, and the size of each of the machine's two nodes.
+fn less_memory(name: &str) -> Vec<(String, String)> {
+    let line = |mib: u32| {
+        if name == "start.cmd" {
+            format!(" -m {mib}M ^\r\n")
+        } else {
+            format!("    -m {mib}M \\\n")
+        }
+    };
+    let mut less = vec![(line(MEMORY_MIB), line(64))];
+    for node in ["onuma0", "onuma1"] {
+        less.push((
+            format!("id={node},size={}M", MEMORY_MIB / 2),
+            format!("id={node},size=32M"),
+        ));
+    }
+    less
+}
+
+/// The changes that give the machine [`BELOW_THE_BASELINE`] in place of each processor that the start file `name` can
+/// give it, each line in that file's own form: QEMU's software one, and in `start.sh` also KVM's (QA's E3).
+fn below_the_baseline(name: &str) -> Vec<(String, String)> {
+    let line = |cpu: &str| {
+        if name == "start.cmd" {
+            format!(" -cpu {cpu} ^\r\n")
+        } else {
+            format!("        -cpu {cpu}\n")
+        }
+    };
+    let mut changes = vec![(line("max"), line(BELOW_THE_BASELINE))];
+    if name == "start.sh" {
+        changes.push((line("host"), line(BELOW_THE_BASELINE)));
+    }
+    changes
+}
+
+/// `text` with each of `changes` made in turn, each where the text has it once. One that the text has nowhere, or more
+/// than once, is refused: a change that misses must never start a machine as it was (TASKS item 338, after its first
+/// run on Windows).
+fn rewritten(text: &str, changes: &[(String, String)]) -> Result<String> {
+    let mut text = text.to_string();
+    for (from, to) in changes {
+        let found = text.matches(from.as_str()).count();
+        if found != 1 {
+            return Err(format!(
+                "it has {from:?} {found} times, where one was to be changed"
+            ));
+        }
+        text = text.replacen(from.as_str(), to, 1);
+    }
+    Ok(text)
+}
+
 /// How long what is left of a start may have its file open after that start was ended by force.
 const FREE_WITHIN: Duration = Duration::from_secs(10);
 
@@ -600,15 +662,7 @@ impl Tester<'_> {
     /// A start with less memory than the system's checks need (QA's E5, at 64 MiB): it ends by itself, and says how
     /// much it was started with (TASKS items 264 and 338).
     fn ends_with_too_little_memory(&self) -> Result {
-        let half = format!("size={}M", MEMORY_MIB / 2);
-        let less = [
-            (
-                format!("    -m {MEMORY_MIB}M \\\n"),
-                "    -m 64M \\\n".to_string(),
-            ),
-            (half, "size=32M".into()),
-        ];
-        self.with_start_file(&less, || {
+        self.with_start_file(&less_memory(START_FILE), || {
             self.ends_early(
                 "a start file that gives 64 MiB",
                 &[],
@@ -622,18 +676,7 @@ impl Tester<'_> {
     /// A start whose processor lacks what the system needs (QA's E3): it ends by itself, and names what is missing
     /// (TASKS item 338).
     fn ends_on_a_processor_below_the_baseline(&self) -> Result {
-        // Each is the last word of its line in the start file.
-        let below = [
-            (
-                "        -cpu max\n".to_string(),
-                format!("        -cpu {BELOW_THE_BASELINE}\n"),
-            ),
-            (
-                "        -cpu host\n".to_string(),
-                format!("        -cpu {BELOW_THE_BASELINE}\n"),
-            ),
-        ];
-        self.with_start_file(&below, || {
+        self.with_start_file(&below_the_baseline(START_FILE), || {
             self.ends_early(
                 &format!("QEMU's processor {BELOW_THE_BASELINE}"),
                 &[],
@@ -643,24 +686,18 @@ impl Tester<'_> {
         })
     }
 
-    /// Runs `then` with the start file changed as `changes` say, each of them where the file has it, and the manifest
-    /// with it. The file and the manifest are put back after, whatever `then` came to.
+    /// Runs `then` with the start file that this computer runs ([`START_FILE`]) changed as `changes` say, each of them
+    /// in the one place the file has it ([`rewritten`]), and the manifest with it. The file and the manifest are put
+    /// back after, whatever `then` came to.
     fn with_start_file(
         &self,
         changes: &[(String, String)],
         then: impl FnOnce() -> Result,
     ) -> Result {
-        let path = self.folder.join("start.sh");
+        let path = self.folder.join(START_FILE);
         let good = read_file(&path)?;
-        let mut text = String::from_utf8(good.clone()).map_err(|e| e.to_string())?;
-        let mut changed = false;
-        for (from, to) in changes {
-            changed |= text.contains(from.as_str());
-            text = text.replace(from.as_str(), to);
-        }
-        if !changed {
-            return Err(format!("start.sh has none of {changes:?}"));
-        }
+        let text = String::from_utf8(good.clone()).map_err(|e| e.to_string())?;
+        let text = rewritten(&text, changes).map_err(|e| format!("{START_FILE}: {e}"))?;
         fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
         self.renumber(&good, text.as_bytes())?;
         let done = then();
@@ -1542,6 +1579,40 @@ mod tests {
         let windows = files.iter().find(|f| f.name == "start.cmd").unwrap();
         let windows = String::from_utf8_lossy(&windows.bytes);
         assert!(windows.contains(&format!("\r\necho {}\r\n", NOT_HERE.trim())));
+    }
+
+    /// TASKS item 338, after the pull request's first run on Windows: each change that package-test makes to a start
+    /// file is in both start files, as the package fills them, in one place each, so that a start on Windows gets the
+    /// 64 MiB and the processor below the baseline as a start elsewhere does. The control: a change that is nowhere, or
+    /// twice, is refused.
+    #[test]
+    fn each_change_to_a_start_file_is_in_one_place_of_either() {
+        let files = alpha_package::launcher::write(&crate::package::texts());
+        for name in ["start.sh", "start.cmd"] {
+            let file = files.iter().find(|file| file.name == name).expect(name);
+            let text = String::from_utf8(file.bytes.clone()).expect("UTF-8");
+            for changes in [less_memory(name), below_the_baseline(name)] {
+                let changed = rewritten(&text, &changes).unwrap_or_else(|e| panic!("{name}: {e}"));
+                for (from, to) in &changes {
+                    assert!(
+                        !changed.contains(from.as_str()) && changed.contains(to.as_str()),
+                        "{name}: {from:?}"
+                    );
+                }
+            }
+            // The memory's row reads the start file's own line that begins with -m, which then says 64.
+            let memory = rewritten(&text, &less_memory(name)).expect("the memory");
+            let lines = memory
+                .lines()
+                .filter(|line| line.trim_start().starts_with("-m 64M "));
+            assert_eq!(lines.count(), 1, "{name}");
+        }
+        assert_eq!(
+            rewritten("a b", &[("a".into(), "c".into())]).expect("one"),
+            "c b"
+        );
+        assert!(rewritten("a b", &[("x".into(), "c".into())]).is_err());
+        assert!(rewritten("a a", &[("a".into(), "c".into())]).is_err());
     }
 
     /// A late timer must be told of where the result is a good one, and must not be under any other: not where it asks

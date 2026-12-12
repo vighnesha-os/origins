@@ -272,6 +272,14 @@ impl Tester {
         fs::write(manifest, lines.replace(&sums[0], &sums[1])).expect("the manifest");
     }
 
+    /// The same, where the script has `from` in exactly one place (TASKS item 338): a change that is nowhere, or in two
+    /// places, fails here, and never starts a machine as it was.
+    fn script_says_once(&self, from: &str, to: &str) {
+        let text = fs::read_to_string(self.folder().join("start.sh")).expect("the script");
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        self.script_says(from, to);
+    }
+
     /// Whatever this host is: a PC with Linux, whose KVM and processor are two files here, which
     /// this makes the script read. Neither is there yet.
     fn is_a_linux_pc(&self) -> LinuxPc {
@@ -1684,10 +1692,14 @@ fn too_little_memory_is_told_of_in_place_of_the_rows_for_a_start_that_ended_earl
         let manifest = tester.folder().join("MANIFEST.txt");
         let good = fs::read(&script).expect("the script");
         let listed = fs::read_to_string(&manifest).expect("the manifest");
-        let less = String::from_utf8(good.clone())
-            .unwrap()
-            .replace("    -m 512M \\\n", "    -m 96M \\\n");
-        assert_ne!(less.as_bytes(), good, "the script's memory");
+        let text = String::from_utf8(good.clone()).unwrap();
+        // The memory's line, in exactly one place (TASKS item 338).
+        assert_eq!(
+            text.matches("    -m 512M \\\n").count(),
+            1,
+            "the script's memory"
+        );
+        let less = text.replace("    -m 512M \\\n", "    -m 96M \\\n");
         let relisted = listed.replace(&manifest::sha256(&good), &manifest::sha256(less.as_bytes()));
         assert_ne!(relisted, listed, "the script's line in the manifest");
         write(&script, less.as_bytes(), 0o755);
@@ -1924,7 +1936,7 @@ fn a_fault_s_row_is_its_words_and_then_its_place_on_one_row() {
 #[test]
 fn a_start_whose_record_stays_the_same_ends_by_itself() {
     in_each_shell_at_once("quiet", |tester| {
-        tester.script_says("[ $quiet -lt 120 ]", "[ $quiet -lt 3 ]");
+        tester.script_says_once("[ $quiet -lt 120 ]", "[ $quiet -lt 3 ]");
         tester.has_qemu(&halts_after(&["a: first"], &tester.pid()), "none");
         let ended = tester.ends_by_itself(&["--headless", "--software"], Duration::from_secs(20));
         assert_eq!(ended.status, Some(1), "{}", ended.said);
@@ -1990,7 +2002,7 @@ fn a_row_has_this_qemu_s_version_and_the_memory_the_start_file_gave() {
                 );
             }
         }
-        tester.script_says("    -m 512M \\\n", "    -m 96M \\\n");
+        tester.script_says_once("    -m 512M \\\n", "    -m 96M \\\n");
         tester.has_qemu(&halts_after(&[NO_REGION], &tester.pid()), "none");
         let ended = tester.ends_by_itself(&["--headless", "--software"], Duration::from_secs(20));
         let given = "It was started with 96 MiB. The start file gives it 512 MiB: start it again from the start file, unchanged.\n";

@@ -18167,7 +18167,7 @@ Numbered by the coordinating session on 2026-12-12 at the Founder session's ruli
 - **The rows** are `docs/design/ALPHA_SCREENS.md`'s section "A start without a window that stops before its result", as the Founder session and the HCI Architect accepted it. The start file looks for their lines in this order: the timer's (TASKS item 269), too little memory (TASKS item 264), the processor, a refused check, a fault, the memory map, the loader's refusal and the loader's fault. Then come 2 minutes of nothing new. The rows that name QEMU's version use the version that the start file read from the person's own QEMU. The memory map's rows, like too little memory's, add TASKS item 264's row when the start file gives other memory than it came with.
 - **A fault's row** is the fault's words, then its place, on one row, cut to 76 characters (`FAULT_WIDTH`) with "...". The words are the line after the place, unless that line is the system's or the loader's own.
 - **"an error", not "a fault".** The rows above it say the system, or its loader, "stopped on an error in its own code". The Founder session ruled so on 2026-12-12 under item 440, as lane C's option (b): `package_test`'s calming-word test has "fault" on its list, for SLOW's "That is no fault.", and its only whole-line exceptions stay the refused timer's (owner item 499). That test passes unchanged. The HCI Architect was told.
-- **`start.cmd` is written to do the same.** The half of a start without a window that watches the record, `--its-end`, now also ends it on a stop line or on the bound. It has never been run on Windows: its tests read its text.
+- **`start.cmd` is written to do the same.** The half of a start without a window that watches the record, `--its-end`, now also ends it on a stop line or on the bound. This Mac cannot run it, so its tests here read its text, and the pull request's Windows job is its evidence (below).
 - **START-HERE.txt** says, in the row for `--headless` and in "If something goes wrong", that a start without a window ends by itself.
 - **START-HERE.txt is at most 80 characters wide as testers read it** (QA's seventh report, at the Founder session's word under item 440). Three lines were wider once the package filled in the name, the version and QEMU's version, though only one was in the source:
   - **The title** had 89 characters: "Intuence Operating System 0.1.0-dev, build 0: a development snapshot, not for publication". The name and the version now have the line to themselves, with 44 characters, and "A development snapshot, not for publication" is the next line, with 43. The title's line fits while the version has at most 45 characters. It has 18 now.
@@ -18218,10 +18218,11 @@ Numbered by the coordinating session on 2026-12-12 at the Founder session's ruli
   - each stop line held to the words of the file that writes it;
   - the frame allocator's errors in an exhaustive match, with `FrameAllocator::new`'s errors read from its body;
   - every boot failing on each stop line, and no line with a character that either start file cannot take;
-  - START-HERE.txt as the package fills it, with the real name, version and limits: no line over 80 characters, counted as characters, with a control in the test that 80 pass and 81 do not.
+  - START-HERE.txt as the package fills it, with the real name, version and limits: no line over 80 characters, counted as characters, with a control in the test that 80 pass and 81 do not;
+  - each change that package-test makes to a start file, in one place of each start file as the package fills it, on every host, with a control that a change found nowhere or twice is refused.
 - **`cargo xtask package-test`, with QEMU itself:** the loader's refusal, 64 MiB and QEMU's `Nehalem` processor each end by themselves with their rows. It also measures the record's longest silence in a normal start.
 
-**Evidence,** all on this Mac (an Apple M1 Max, QEMU 11.1.3), each run inside `cargo xtask exclusive`. The gates and the scans of each commit are in lane C's hand-over.
+**Evidence.** Each run on this Mac (an Apple M1 Max, QEMU 11.1.3) was inside `cargo xtask exclusive`; the pull request's run is CI's. The gates and the scans of each commit are in lane C's hand-over.
 - **The tests at the code's commit:** alpha-package's 76 passed, and xtask's 1,096 passed with 2 ignored. Clippy with `-D warnings` and `cargo fmt --check` were clean. `start_script.rs`'s tests of a start ran in `sh`, `dash` and `bash`.
 - **package-test, on the code's commit, passed** with QEMU's software processor:
   - A normal start finished in 36.0 seconds. Its record's longest time without growing was 7 seconds, against the 2 minutes.
@@ -18244,11 +18245,27 @@ Numbered by the coordinating session on 2026-12-12 at the Founder session's ruli
   - **C7:** START-HERE.txt's title on one line again, as `main`'s. `start_here_as_the_package_fills_it_is_at_most_80_wide` failed.
   - **C8:** its line on QEMU's version as `main`'s. The same test failed.
   - After them, the change hashed as it did before.
+- **The pull request's first run** (PR 405, run 48983359523):
+  - **The Founder session's condition 5 is met.** CI's macOS arm64 package job, on an Apple M1 Virtual with QEMU 11.1.4, logged the record's longest time without growing as 7 seconds. The limit is 30.
+  - On that job, QEMU's `Nehalem` processor ended by itself in 6.5 seconds. Four of the five package jobs passed.
+  - **The Windows job failed** at the start that gives 64 MiB. package-test had changed `start.sh`, and Windows runs `start.cmd`, so the machine was given its 512 MiB. It finished with its normal result, and the start counted as one that did not stop early. Nothing had checked that the change was made.
+  - **The fix,** in a commit of its own:
+    - package-test changes the start file that this computer runs;
+    - each change must be in exactly one place, or the start does not begin;
+    - each change is written in the start file's own form of its line. The `-m` line is `    -m 512M \` in `start.sh` and ` -m 512M ^` in `start.cmd`, and the processor's line is the same in each, with `-cpu host` in `start.sh` alone. Each node's size, `id=onuma0,size=256M` and `id=onuma1,size=256M`, is the same text in both;
+    - a test holds both filled start files to each change on every host, with a control that a change found nowhere, or twice, is refused;
+    - in `start_script.rs`, TASKS item 264's own change of `-m` and 338's two changes, of `-m` and of the bound, now also require exactly one place.
+  - **No earlier pass claimed what it did not test.**
+    - TASKS item 253's machine without three parts already counted each of its changes (`with_less`, since `0cd29693`).
+    - TASKS item 264's change of `-m` (since `1c6d1b91`) changed `start.sh`, the only start file `start_script.rs` runs, and its test then read the 96M that QEMU was given.
+    - The change of the processor first had a form that matched nothing. It was refused on this Mac before any commit was pushed.
+    - Only the 64 MiB start on Windows ran as it was, and that job failed rather than passed.
+  - **This Mac cannot run `start.cmd`.** The pull request's Windows job is the evidence for its starts that end early: the 64 MiB start, the processor below the baseline and the loader's refusal. That job's first run did show its start without a window running to its normal result, without the new bound ending it early.
 
 **Limits:**
-- `start.cmd` has never been run on Windows.
+- `start.cmd`'s starts that end early are proved only by the pull request's Windows job, from the run after the fix above. This Mac cannot run them.
 - A panic and an exception were tried only with records written by the tests, not with the kernel.
-- The 2-minute bound was measured only on this Mac and, once the pull request's run has it, on CI's macOS arm64 job. No one has measured it on every computer the package is for.
+- The 2-minute bound was measured only on this Mac (7 seconds) and on CI's macOS arm64 job (7 seconds). No one has measured it on every computer the package is for.
 - TASKS item 22's refusal of a processor by the loader is not yet a stop line. Whichever of items 22 and 338 lands second adds it, with the processor's rows (the Founder session's condition 3).
 
 **Review:** none. One AI session wrote this, and no person has reviewed it.
