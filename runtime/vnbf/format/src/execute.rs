@@ -35,7 +35,12 @@ pub enum ExecutableError {
 pub fn executable_pages(image: &Image<'_>) -> Result<(u64, u64), ExecutableError> {
     let code =
         |s: &Section<'_>| s.entry.kind() == Kind::Segment && s.entry.flags.has(Flags::EXECUTE);
-    let count = image.sections().filter(code).count();
+    // Counted by a fold rather than by `count`, which a release build checks for overflow (TASKS
+    // item 22). The section table never holds `usize::MAX` entries, so the count never clamps.
+    let count = image
+        .sections()
+        .filter(code)
+        .fold(0usize, |n, _| n.saturating_add(1));
     let (Some(segment), 1) = (image.sections().find(code), count) else {
         return Err(ExecutableError::Segments(count));
     };

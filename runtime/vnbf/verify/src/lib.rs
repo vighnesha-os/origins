@@ -240,7 +240,9 @@ fn verify_block(
         SignatureError::ChainNotSupported { .. } => BlockError::ChainNotSupported,
         other => BlockError::Malformed(other),
     })?;
-    let count = parsed.entries().count();
+    // Counted by a fold rather than by `count`, which a release build checks for overflow (TASKS
+    // item 22). A block holds a handful of entries, so the count never clamps.
+    let count = parsed.entries().fold(0usize, |n, _| n.saturating_add(1));
     let (Some(entry), 1) = (parsed.entries().next(), count) else {
         return Err(BlockError::EntryCount(count));
     };
