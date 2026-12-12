@@ -10,6 +10,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha-qa"
+version = "0.0.0"
+
+[[package]]
 name = "example-isolation"
 version = "0.0.0"
 dependencies = [

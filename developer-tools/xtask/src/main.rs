@@ -564,6 +564,8 @@ const PACK_PACKAGE: &str = "vnbf-pack";
 const SIGN_PACKAGE: &str = "vnbf-sign";
 /// The package of the developer alpha, as data (TASKS item 253): host only.
 const ALPHA_PACKAGE: &str = "alpha-package";
+/// QA's driver for the alpha's package (TASKS item 302): host only, and never called by xtask.
+const QA_PACKAGE: &str = "alpha-qa";
 /// The interface-language tool (docs/spec/VIDL.md): host only.
 const VIDL_PACKAGE: &str = "vidl";
 /// TEST ONLY: the first side of VNBF's N-version check (TASKS item 164), host only.
@@ -8389,6 +8391,16 @@ fn check() -> Result {
             "-D",
             "warnings",
         ],
+        // QA's driver for the alpha's package (a host tool): its readers and their tests.
+        &[
+            "clippy",
+            "--package",
+            QA_PACKAGE,
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
         // The interface-language tool (a host tool): parser, generators and their tests.
         &[
             "clippy",
@@ -8438,6 +8450,7 @@ fn check() -> Result {
         &["test", "--package", PACK_PACKAGE],
         &["test", "--package", SIGN_PACKAGE],
         &["test", "--package", ALPHA_PACKAGE],
+        &["test", "--package", QA_PACKAGE],
         &["test", "--package", VIDL_PACKAGE],
         &["test", "--package", NVERSION_FIRST_PACKAGE],
     ];

@@ -10,7 +10,8 @@ A **development snapshot, build 0**, of a new operating system: an early test ve
 
 **What you must know first:**
 
-- **Use it only in a virtual machine.** It has never fully started elsewhere.
+- **Use it only in QEMU.** It has never fully started elsewhere.
+- **Keep its files in the folder you unpack them to.** Never copy them to the partition a computer starts from, its EFI system partition. Copied over that computer's own `EFI\BOOT\BOOTX64.EFI`, this version's boot file could start it on that computer, or stop the computer from starting its own system.
 - **Start it only with its start file, and do not change QEMU's command,** for example to connect the machine to your own network. Its network is QEMU's own private one, and nothing outside QEMU takes part in it. The system's network check runs inside its kernel, so with another command it would talk to a real network from there.
 - **Never use it for real data.**
 - **AI tools wrote almost all of it. No person has reviewed the code line by line.** The [statement of authorship](AUTHORSHIP.md) says more.
@@ -23,7 +24,7 @@ A **development snapshot, build 0**, of a new operating system: an early test ve
 ## What you need
 
 - **A Mac, or a PC with 64-bit Linux or Windows 10 or 11,** with about 1 GB of free memory.
-- **[QEMU](https://www.qemu.org/download/) 9.0 or newer,** a free program that runs a computer inside yours, with its UEFI firmware. This version starts in QEMU only: in no other virtual machine program, and not on a computer itself.
+- **[QEMU](https://www.qemu.org/download/) 9.0 or newer,** a free program that runs a computer inside yours, with its UEFI firmware. **Start this version only in QEMU, with its start file:** never in another virtual machine program, and never on a computer itself. It has none of the protections that a real computer needs.
 
 The alpha is tested with QEMU 11.1.3, and on Windows with 11.1.0. Another version may work. On Linux that can be one older than 9.0, if the computer lends QEMU its own processor, through KVM. The start file says which version it found, and stops if that one is too old.
 

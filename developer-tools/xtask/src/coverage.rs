@@ -55,9 +55,9 @@ use crate::json::Json;
 use crate::lex::{self, Kind, Token};
 use crate::{
     ALPHA_PACKAGE, FRAMEWORK_PACKAGE, FREESTANDING_LIBS, KERNEL_PACKAGE, LOADER_PACKAGE,
-    NVERSION_FIRST_PACKAGE, PACK_PACKAGE, RESERVED_PACKAGE, Result, SERVICE_LIBS, SIGN_PACKAGE,
-    VERSION_PACKAGE, VIDL_PACKAGE, cargo, host_tools, llvm_tool, repo_root, ring3, run_step,
-    target_dir, toolchain,
+    NVERSION_FIRST_PACKAGE, PACK_PACKAGE, QA_PACKAGE, RESERVED_PACKAGE, Result, SERVICE_LIBS,
+    SIGN_PACKAGE, VERSION_PACKAGE, VIDL_PACKAGE, cargo, host_tools, llvm_tool, repo_root, ring3,
+    run_step, target_dir, toolchain,
 };
 use host_tools::literal;
 
@@ -107,6 +107,7 @@ pub(crate) fn places() -> Vec<(&'static str, Place)> {
         (PACK_PACKAGE, Place::Covered(Tests::All)),
         (SIGN_PACKAGE, Place::Covered(Tests::All)),
         (ALPHA_PACKAGE, Place::Covered(Tests::All)),
+        (QA_PACKAGE, Place::Covered(Tests::All)),
         (VIDL_PACKAGE, Place::Covered(Tests::All)),
         (NVERSION_FIRST_PACKAGE, Place::Covered(Tests::All)),
     ];

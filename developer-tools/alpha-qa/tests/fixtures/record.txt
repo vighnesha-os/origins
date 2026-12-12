@@ -1,0 +1,7 @@
+intuence-kernel: Intuence Operating System 0.1.0-dev Framekernel (build 0)
+intuence-kernel: user mode: write: isolation: result: works. B could not change A's number, and A went on.
+intuence-kernel: user mode: write: messages: result: works. 3 messages went out, and 3 right answers came back.
+intuence-kernel: boot verdict: degraded: 86 of 87 proofs passed; failed: speculation controls
+intuence-kernel: alpha: the picture: worked
+intuence-kernel: alpha: RESULT: 86 of 87 checks passed. 1 FAILED, as expected here.
+intuence-kernel: M1 entry complete; halting

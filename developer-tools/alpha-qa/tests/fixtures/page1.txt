@@ -1,0 +1,24 @@
+  Intuence Operating System 0.1.0-dev, build 0        A development snapshot
+
+  This is an early test version of a new operating system, not a product.
+  * NEVER use it for real data.
+  * Use it only in a virtual machine. It has never fully started elsewhere.
+  * AI tools wrote almost all of it. No person has reviewed it line by line.
+  * Its signature uses a test key that anyone can use. To check your copy,
+    compare the file's SHA-256 with the published one.
+
+  It will start, check itself, show the result and stop. Nothing you type or
+  click does anything yet. Its network check runs only on QEMU's own network.
+  Before the result, a test program draws a picture for about 8 seconds.
+  The full record is in intuence-log.txt, in the folder you unpacked.
+  To leave at any time, close this window.
+  In a Mac's full screen: press Command+Tab, then Control+C in the terminal.
+
+  Running 87 checks. A dot means passed. An X means FAILED: see the result.
+  A ? means not measured or not checked: see the result.
+  1 Memory             .....
+  2 Clocks             ......
+  3 Processors         ....X..........   One X is expected in this row.
+  4 Programs           .............................................
+  5 Disk and network   .....
+  6 Other parts

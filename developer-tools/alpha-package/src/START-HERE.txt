@@ -5,8 +5,13 @@ What this is
   An early test version of a new operating system, not a product. It starts in
   a virtual machine on your computer, checks itself, shows the result and
   stops. Nothing you type or click in it does anything yet.
-  This version starts in QEMU only: in no other virtual machine program, and
-  not on a computer itself.
+  Start this version only in QEMU, with its start file: never in another
+  virtual machine program, and never on a computer itself. It has none of
+  the protections that a real computer needs.
+  Keep its files in the folder you unpack them to. Never copy them to the
+  partition a computer starts from. Copied over that computer's own
+  EFI\BOOT\BOOTX64.EFI, this version's boot file could start it on that
+  computer, or stop the computer from starting its own system.
 
 What you must not trust it with
 @LIMITS@

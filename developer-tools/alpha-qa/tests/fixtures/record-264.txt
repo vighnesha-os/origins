@@ -1,0 +1,10 @@
+intuence-kernel: Intuence Operating System 0.1.0-dev Framekernel (build 0)
+intuence-kernel: begins: NMI delivery; NMI stack
+intuence-kernel: begins: clock sources
+intuence-kernel: begins: NVMe
+intuence-kernel: begins: rasterizer
+intuence-kernel: boot verdict: degraded: 86 of 87 proofs passed; failed: speculation controls
+intuence-kernel: alpha: the picture: worked
+intuence-kernel: alpha: RESULT: 86 of 87 checks passed. 1 FAILED, as expected here.
+intuence-kernel: alpha: FAILED: speculation controls (expected here). QEMU's software processor has none of the guards that keep one program from learning another's secrets by timing. So this check always fails on it, and programs are not fully protected from each other.
+intuence-kernel: M1 entry complete; halting

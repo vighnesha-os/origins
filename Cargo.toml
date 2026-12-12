@@ -19,6 +19,7 @@ members = [
     "boot/info",
     "boot/uefi",
     "developer-tools/alpha-package",
+    "developer-tools/alpha-qa",
     "developer-tools/vnbf-pack",
     "developer-tools/vidl",
     "developer-tools/vnbf-sign",
@@ -74,6 +75,7 @@ exclude = ["tests/fuzz"]
 default-members = [
     "boot/info",
     "developer-tools/alpha-package",
+    "developer-tools/alpha-qa",
     "developer-tools/vidl",
     "developer-tools/vnbf-pack",
     "developer-tools/vnbf-sign",

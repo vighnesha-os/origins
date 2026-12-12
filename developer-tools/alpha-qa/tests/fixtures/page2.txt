@@ -1,0 +1,22 @@
+  Intuence Operating System 0.1.0-dev, build 0        A development snapshot
+
+  RESULT: 86 of 87 checks passed. 1 FAILED, as expected here.
+
+  Intuence Operating System has started, checked itself and finished.
+  Programs   Worked. Programs that broke a memory rule on purpose were ended.
+  Isolation  Worked. One example program could not change another's memory.
+  Messages   Worked. Two example programs talked, and every answer was right.
+  Disk       Worked. Test data was written to a virtual disk and read back.
+  Network    Worked. It got a small file, from QEMU and not the internet.
+  Picture    Worked. A test program drew the picture you saw.
+
+  FAILED: speculation controls (expected here)
+    QEMU's software processor has none of the guards that keep one program
+    from learning another's secrets by timing. So this check always fails on
+    it, and programs are not fully protected from each other.
+
+  The full record is in intuence-log.txt, in the folder you unpacked.
+  It calls this result "degraded", because not every check passed.
+  To leave, close this window. If you are asked whether to quit, say yes.
+  In a Mac's full screen: press Command+Tab, then Control+C in the terminal.
+  NEVER use this version for real data.

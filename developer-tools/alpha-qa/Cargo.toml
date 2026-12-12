@@ -1,0 +1,17 @@
+[package]
+name = "alpha-qa"
+description = "QA's driver for the alpha's package: starts a built package as a tester does and writes each test of docs/engineering/QA.md as passed, failed, not run or for a person (TASKS items 258 and 302). Host only: never linked into the OS."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Std only: no third-party crate (CLAUDE.md §5), and no first-party one either, so that QA never
+# judges the package with the package's own code (TASKS item 302).
+
+[[bin]]
+name = "alpha-qa"
+path = "src/main.rs"
+
+[lints]
+workspace = true
