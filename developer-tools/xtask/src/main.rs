@@ -17,6 +17,7 @@ mod amlalloc;
 mod asmflags;
 mod begins;
 mod bench;
+mod build_settings;
 mod corestubs;
 mod costs;
 mod coverage;
@@ -432,7 +433,10 @@ commands:
               check; quick)
   image-graph-gate only the gate on what the images are built from: no package under the
               loader, the kernel or a carried program has a build script or is a
-              procedural macro (part of check; quick)
+              procedural macro; and the flags .cargo/config.toml gives them: no target
+              feature or processor for the loader, and only the listed integer and
+              hardening features for the kernel, so no SIMD (TASKS item 22; part of
+              check; quick)
   linker-text-gate <ELF>...
               only the check the reproducible-build gate makes of each ELF it builds, on
               files named here: `.comment` holds the line .cargo/config.toml fixes for the

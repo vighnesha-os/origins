@@ -197,8 +197,10 @@ pub(crate) fn tree_of(package: &str, target: Option<&str>) -> Result<String> {
 
 /// `cargo xtask check`'s gate: no package an image is built from has a build script or is a
 /// procedural macro, with every feature of each on. Normal and build dependencies both count;
-/// what only a package's own tests use does not reach an image.
+/// what only a package's own tests use does not reach an image. First, the flags' rules of
+/// [`crate::build_settings`] (TASKS item 22).
 pub(crate) fn graph_gate() -> Result {
+    crate::build_settings::gate()?;
     let metadata = workspace_metadata()?;
     let units = host_units(&metadata)?;
     let packages = package_directories(&metadata)?;
