@@ -3749,3 +3749,51 @@ and then, in the same chat:
 - **Performance cost** (ADR-0018 V3): none, by construction. It changes no code.
 - **Checked against:** `CLAUDE.md` 7.11 §1 ("Reserve the owner's decisions") and §74; items 440 and 540. An account's setting is yours (item 440); this one was changed at your own request. Given in the Founder session's chat and relayed by it to the coordinating session, which did not see it typed. The words are yours, quoted word for word as relayed; no person has reviewed this entry.
 - **Where it is written:** this sheet; the list of items without rows in `docs/requirements/README.md`.
+
+### Intel's manuals and the NVMe specifications you downloaded, used freely (item 542): your words, 2026-12-12
+
+The Chief Researcher session's list of specification terms, of 2026-12-11, left two questions for you, and for an attorney if you chose: Intel's patent licence-back term, in the Software Developer's Manual and with it in the VT-d specification; and the NVMe specifications' notice and acknowledgment, for NVMe Base 2.4, the NVM Command Set 1.3 and NVMe over PCIe Transport 1.4, which about 30 files on `main` cite without an acknowledgment line. On 2026-12-12, in the Founder session's chat, you typed:
+
+> "Intels manuals and NVMe specifications, I downloaded use them freely"
+
+| # | Question | Answer |
+|---|---|---|
+| 542, your text | May the project's sessions use the Intel manuals and the NVMe specifications you downloaded? | **"Intels manuals and NVMe specifications, I downloaded use them freely"** |
+
+- **What it records:** the Founder session's reading under item 440, beside your words:
+  1. Every session may read and use the Intel Software Developer's Manual, the VT-d specification and the three NVMe specifications to design, implement and test. The VT-d specification and the three NVMe specifications are your own downloads, in the specifications folder; the Software Developer's Manual has no copy there, and sessions read it in memory from Intel's own addresses. The decision covers the Software Developer's Manual however a session reads it, from Intel's own addresses in memory or from a local copy: "manuals" is that manual's own name, the question put to you was its patent term, and how a session fetches a document does not change its terms. The VT-d specification is covered with it, as the Intel document in the folder (the Founder session's ruling of 2026-12-12, under item 440, from the Chief Researcher session's note that the folder holds no copy of the manual). None of this waits on an attorney. The two questions above are closed by your decision, and no line is added to the files that cite these specifications.
+  2. "Freely" means use. It does not loosen what a public repository requires: the documents stay out of the repository, in the git-ignored specifications folder (`CLAUDE.md` §17); sessions paraphrase them and cite them by section, and copy no text, tables or figures from them; and no session files or plans a patent.
+  3. It covers those documents only. AMD's APM stays paraphrase-only, with no quotation; AMD's IOMMU specification stays under item 474's answer; USB4 stays closed until M10; the UEFI and ACPI specifications and AMD's processor programming references are unchanged.
+- **Performance cost** (ADR-0018 V3): none, by construction. It changes no code.
+- **Checked against:** `CLAUDE.md` 7.11 §1 ("Reserve the owner's decisions"), §3 and §17; items 440 and 474. A question of a document's terms is yours (item 440). Given in the Founder session's chat and relayed by it to the coordinating session, which did not see it typed. The words are yours, quoted word for word as relayed; no person has reviewed this entry.
+- **Where it is written:** this sheet; the list of items without rows in `docs/requirements/README.md`.
+
+### The 1M context window, then the 1M context window only (item 543): your words, 2026-12-12
+
+On 2026-12-12, in the Founder session's chat, you typed:
+
+> "While reading and processing use 1M context window"
+
+and later the same day, in the same chat:
+
+> "now onwards use 1M context window only"
+
+| # | Question | Answer |
+|---|---|---|
+| 543, your text | — (your instruction) | **"While reading and processing use 1M context window"**, then **"now onwards use 1M context window only"** |
+| 543, confirmed | Keep Opus 5.5's compaction window at 1,000,000, or put it back to "auto"? | **"Keep it"** |
+
+- **What it records:** the Founder session's reading under item 440, for every session and every lane's brief:
+  1. A specification's whole chapter or table is read in one pass and processed, for a design or a check, in the same context. A volume too large to hold whole, such as the larger volumes of Intel's Software Developer's Manual, is read a whole chapter at a time, and the provenance entry names the chapters read. The rules of item 542 do not change: specifications come from the local specifications folder, are read in memory, are paraphrased only, and nothing is copied.
+  2. Every session runs Claude Opus 5.5 with the 1M context window. No session is started on, or switched to, another model to save cost.
+  3. A subagent inherits its session's model, with no override of its own. No agent type pinned to a smaller model is used unless its window is first shown to be 1M.
+  4. A cloud session is used only once its window is shown to be 1M, since it does not read the Mac's settings.
+  5. No other session changes your global settings.
+- **What was found and changed.** Every session had the 1M window, but Claude Opus 5.5's sessions compacted their context early, at about 200K to 372K tokens. In your Claude Code settings, that model's automatic compaction window was left to choose itself, while every other model's was 1,000,000 tokens. To carry out your second instruction, the Founder session set that one value to 1,000,000 (item 440); you did not name the setting, and the Founder session told you of the change the same day in its chat; the model, the effort level and every other setting are unchanged. It then asked you there, having told you what changed, that you had not named it, that long sessions use the plan's allowance faster, and that running sessions were not yet shown to take it: "Do you want to keep the 1M setting, or should I put it back to "auto"?" You typed:
+
+  > "Keep it"
+
+  That is your confirmation of the change, since your settings are yours (item 440, part 4). Whether sessions already running take the new value without a restart is not yet confirmed: the Founder session confirms it from the size of the next compaction before anyone says it works.
+- **Performance cost** (ADR-0018 V3): none to the system, by construction. It changes no code.
+- **Checked against:** `CLAUDE.md` 7.11 §1 ("Reserve the owner's decisions") and §16; items 440, 532, 540 and 542. Given in the Founder session's chat and relayed by it to the coordinating session, which did not see it typed. The words are yours, quoted word for word as relayed; no person has reviewed this entry.
+- **Where it is written:** this sheet; the list of items without rows in `docs/requirements/README.md`.

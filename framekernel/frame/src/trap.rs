@@ -545,6 +545,16 @@ pub fn hooks() -> Option<&'static Hooks> {
     HOOKS.get()
 }
 
+/// Whether a trap's frame is the single-step trap that SYSCALL leaves pending when a program runs
+/// it with RFLAGS.TF set (TASKS item 305): vector 1 (#DB), taken with exactly the kernel's code
+/// selector, at `entry`, the system-call entry's first instruction. The trap entry resumes such a
+/// frame and stops the processor for any other #DB taken in ring 0. Nothing else is tested: with
+/// DR7 clear and no `int1` in the kernel, nothing else raises a #DB there, and DR6 is not read to
+/// decide, as its bits are sticky and may tell of an earlier #DB.
+pub fn is_entry_step(vector: u64, cs: u64, rip: u64, entry: u64) -> bool {
+    vector == 1 && cs == u64::from(crate::descriptors::KERNEL_CODE) && rip == entry
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -901,5 +911,28 @@ mod tests {
         assert_eq!(core::mem::size_of::<Here<'_>>(), 0);
         assert_eq!(core::mem::size_of::<Pinned<'_>>(), 0);
         assert_eq!(format!("{:?} {pinned:?}", pinned.here()), "Here Pinned");
+    }
+
+    /// Only a #DB in the kernel's code selector, at the system-call entry itself, is the step
+    /// SYSCALL leaves pending (TASKS item 305): another vector, ring 3's selector, another kernel
+    /// selector, or any other address is not.
+    #[test]
+    fn only_a_kernel_db_at_the_entry_is_the_entry_s_step() {
+        use crate::descriptors::{KERNEL_CODE, KERNEL_DATA, USER_CODE};
+        let entry = 0xFFFF_FFFF_8020_1000_u64;
+        let kernel = u64::from(KERNEL_CODE);
+        assert!(is_entry_step(1, kernel, entry, entry));
+        for vector in [0, 2, 3, 6, 8, 13, 14, 18, 0x80] {
+            assert!(
+                !is_entry_step(vector, kernel, entry, entry),
+                "vector {vector}"
+            );
+        }
+        for cs in [u64::from(USER_CODE), u64::from(KERNEL_DATA), kernel | 3, 0] {
+            assert!(!is_entry_step(1, cs, entry, entry), "CS {cs:#x}");
+        }
+        for rip in [entry - 1, entry + 1, entry + 3, 0, u64::MAX] {
+            assert!(!is_entry_step(1, kernel, rip, entry), "RIP {rip:#x}");
+        }
     }
 }

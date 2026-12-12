@@ -204,15 +204,14 @@ fn carried_into(elf: &Path, out: &Path) -> std::process::Output {
         .unwrap()
 }
 
-fn mode(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
-
 /// `carried` reads only the files its description owns in `--out` (`carried::owned`): a file it
 /// does not own is never read, even one it could not read, and one it owns but cannot read stops
 /// it before anything is written (the review of 2026-11-14, finding F7). A stale segment file of
 /// its own goes; a second run writes nothing.
+///
+/// What cannot be read is a folder of the file's name, whose bytes no user can read, root
+/// included: a file's mode would refuse an ordinary user and not root, so the test's result would
+/// depend on who runs it (TASKS item 330).
 #[test]
 fn the_command_line_reads_only_the_files_its_description_owns() {
     let dir = std::env::temp_dir().join(format!("vnbf-pack-carried-{}", std::process::id()));
@@ -221,12 +220,10 @@ fn the_command_line_reads_only_the_files_its_description_owns() {
     let elf = dir.join("probe.elf");
     fs::write(&elf, compile("owned", &[])).unwrap();
 
-    // Someone else's file that cannot be read, beside the output: never opened.
+    // Someone else's entry that cannot be read, beside the output: never opened.
     let out = dir.join("out");
     fs::create_dir_all(&out).unwrap();
-    let foreign = out.join("notes.txt");
-    fs::write(&foreign, b"not ours").unwrap();
-    mode(&foreign, 0o000);
+    fs::create_dir(out.join("notes.txt")).unwrap();
     let run = carried_into(&elf, &out);
     assert_eq!(
         run.status.code(),
@@ -257,12 +254,10 @@ fn the_command_line_reads_only_the_files_its_description_owns() {
             .contains("(0 written)")
     );
 
-    // A file it owns that cannot be read: refused, and nothing written.
+    // A name it owns that cannot be read: refused, and nothing written.
     let fresh = dir.join("fresh");
     fs::create_dir_all(&fresh).unwrap();
-    let unreadable = fresh.join("probe.9.bin");
-    fs::write(&unreadable, b"stale").unwrap();
-    mode(&unreadable, 0o000);
+    fs::create_dir(fresh.join("probe.9.bin")).unwrap();
     let run = carried_into(&elf, &fresh);
     assert_eq!(run.status.code(), Some(1));
     let stderr = String::from_utf8(run.stderr).unwrap();
@@ -272,8 +267,6 @@ fn the_command_line_reads_only_the_files_its_description_owns() {
     );
     assert!(!fresh.join("probe.rs").exists(), "nothing is written");
 
-    mode(&foreign, 0o600);
-    mode(&unreadable, 0o600);
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -33,13 +33,15 @@ use intuence_sync::contexts::{
     BOOT_FLOW, Contexts, MoveRefused, MoveWitness, Moves, Quiet, Refused, Switched,
 };
 
+use crate::mca::{self, FatalMachineCheck};
 use crate::percpu::PerCpu;
 use crate::trap::Switch;
 
 /// Size of each interrupt stack (#DF, NMI, #MC, #DB).
 pub const IST_STACK_SIZE: usize = 16 * 1024;
 /// IST slot used for #DB: a debug exception can be taken with no usable kernel stack (a pending
-/// one is delivered on the first instruction of `syscall_entry`, still on the user's).
+/// one is delivered on the first instruction of `syscall_entry`, still on the user's, and
+/// [`dispatch`] resumes it there: [`resume_entry_step`]).
 const DEBUG_IST: u8 = 4;
 /// The word of the TSS image where IST4 begins: byte 60 (`descriptors::tss_image` fills
 /// IST1-IST3 from byte 36).
@@ -1259,6 +1261,17 @@ pub fn last_debug_frame() -> u64 {
     DEBUG_FRAME.load(Ordering::SeqCst)
 }
 
+/// Single-step traps taken at `syscall_entry` and resumed there ([`resume_entry_step`]), on every
+/// processor since boot. Read RIP-relative, never through GS.
+static ENTRY_STEPS: AtomicU64 = AtomicU64::new(0);
+
+/// How many single-step traps were taken at `syscall_entry` and resumed there, for the boot proof
+/// (TASKS item 305): one for each SYSCALL a program ran with RFLAGS.TF set, where the processor
+/// raises the trap in ring 0; none where it does not.
+pub fn entry_steps() -> u64 {
+    ENTRY_STEPS.load(Ordering::SeqCst)
+}
+
 /// The boot processor's #DB stack, as `[low, high)`.
 pub fn bsp_debug_stack() -> (u64, u64) {
     let low = bsp_stacks_at(core::mem::offset_of!(BspStacks, debug.stack));
@@ -1634,8 +1647,10 @@ extern "sysv64" fn dispatch(frame: &mut ExceptionFrame) -> u64 {
     // compiler's chain of compares and move the blocks above. Measured path by path against the
     // base, no listed path runs more instructions but the exit software interrupt's, by one jump,
     // once in a thread's life (ADR-0018 V1; the coordinating session's ruling of 2026-11-22; TASKS
-    // item 106's entry).
-    if recover_msr_probe(frame, Switch::new().here()) {
+    // item 106's entry). Then the single-step trap a SYSCALL run with RFLAGS.TF set leaves
+    // pending (TASKS item 305), by `resume_entry_step`. Both through `recover_on_tail`, one call
+    // as before, so this function's code stays the base's.
+    if recover_on_tail(frame, Switch::new().here()) {
         return here;
     }
     // A report must get out even if this processor faulted inside the console (the hook,
@@ -1668,81 +1683,44 @@ extern "sysv64" fn dispatch(frame: &mut ExceptionFrame) -> u64 {
     halt()
 }
 
-/// The machine-check MSRs and bits (Intel SDM Vol. 3B §16.3): CPUID.1:EDX.MCA, the number of
-/// banks in IA32_MCG_CAP, restart IP valid and machine check in progress in IA32_MCG_STATUS,
-/// and valid, uncorrected and processor context corrupt in each bank's IA32_MCi_STATUS.
+/// The machine-check registers (Intel SDM Vol. 3B §16.3): CPUID.1:EDX.MCA, IA32_MCG_CAP,
+/// IA32_MCG_STATUS and bank 0's IA32_MCi_STATUS (bank `i`'s is 4 × `i` after it). Their bits,
+/// and the decision, are [`mca`]'s (TASKS item 327).
 const CPUID_MCA: u32 = 1 << 14;
 const MCG_CAP: u32 = 0x179;
 const MCG_STATUS: u32 = 0x17A;
-const MCG_RIPV: u64 = 1 << 0;
-const MCG_MCIP: u64 = 1 << 2;
 const MC0_STATUS: u32 = 0x401;
-const MC_VAL: u64 = 1 << 63;
-const MC_UC: u64 = 1 << 61;
-const MC_PCC: u64 = 1 << 57;
-/// The most banks read (MCG_CAP's count, whatever it says, indexes at most this many).
-const MC_BANKS: u64 = 32;
 
-/// Why a machine check cannot be recovered from.
-struct FatalMachineCheck {
-    /// IA32_MCG_STATUS (0 if the processor has no machine-check MSRs).
-    status: u64,
-    /// The first bank reporting an uncorrected error or a corrupt processor context.
-    bank: Option<(u64, u64)>,
-}
-
-impl core::fmt::Display for FatalMachineCheck {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "IA32_MCG_STATUS {:#x}", self.status)?;
-        if let Some((bank, status)) = self.bank {
-            write!(f, ", bank {bank} IA32_MCi_STATUS {status:#x}")?;
-        }
-        write!(f, ", not recoverable")
-    }
-}
-
-/// Reads the machine-check state and decides: recoverable means the processor can restart the
-/// interrupted instruction (RIPV) and no bank holds an uncorrected error or says the
-/// processor's context is corrupt (the kernel has no way to contain one yet, and would be
-/// guessing if it went on). Then the valid banks and MCIP are cleared and the interrupted
-/// context goes on (MCIP left set makes the next machine check a shutdown). Anything else
-/// is fatal. Reads no CPU-local data: it may interrupt anything, even `swapgs` in progress.
+/// Reads the machine-check state, and resumes only what [`mca::assess`] finds resumable: the
+/// processor can restart the interrupted instruction (RIPV), no bank holds an uncorrected error
+/// or says the processor's context is corrupt (the kernel has no way to contain one yet, and
+/// would be guessing if it went on), and no bank went unread. Then the banks holding an error,
+/// and MCIP, are cleared and the interrupted context goes on (MCIP left set makes the next
+/// machine check a shutdown). Anything else is fatal. Reads no CPU-local data: it may interrupt
+/// anything, even `swapgs` in progress.
 fn machine_check() -> Result<(), FatalMachineCheck> {
     if cpuid(1)[3] & CPUID_MCA == 0 {
-        return Err(FatalMachineCheck {
-            status: 0,
-            bank: None,
-        });
+        return Err(FatalMachineCheck::without_mca());
     }
     // SAFETY: CPL 0; MCA says these MSRs exist, and reading them has no side effect.
     let status = unsafe { rdmsr(MCG_STATUS) };
     // SAFETY: as above.
-    let banks = (unsafe { rdmsr(MCG_CAP) } & 0xFF).min(MC_BANKS) as u32;
-    let mut bad_bank = None;
-    let mut valid = [false; MC_BANKS as usize];
-    for (bank, valid) in (0..banks).zip(valid.iter_mut()) {
-        // SAFETY: CPL 0; `bank` is one of the banks MCG_CAP says exist.
-        let bank_status = unsafe { rdmsr(MC0_STATUS + 4 * bank) };
-        *valid = bank_status & MC_VAL != 0;
-        if *valid && bank_status & (MC_UC | MC_PCC) != 0 && bad_bank.is_none() {
-            bad_bank = Some((u64::from(bank), bank_status));
-        }
-    }
-    if bad_bank.is_some() || status & (MCG_RIPV | MCG_MCIP) != MCG_RIPV | MCG_MCIP {
-        return Err(FatalMachineCheck {
-            status,
-            bank: bad_bank,
-        });
-    }
-    for (bank, valid) in (0..banks).zip(valid.iter()) {
-        if *valid {
-            // SAFETY: CPL 0; a bank MCG_CAP says exists. Zero clears its record.
+    let cap = unsafe { rdmsr(MCG_CAP) };
+    let valid = mca::assess(status, cap, |bank| {
+        // SAFETY: CPL 0; `assess` asks only for banks below MCG_CAP's count, which exist, and
+        // reading a bank's status has no side effect.
+        unsafe { rdmsr(MC0_STATUS + 4 * bank) }
+    })?;
+    for bank in 0..mca::MC_BANKS {
+        if valid & (1 << bank) != 0 {
+            // SAFETY: CPL 0; a bank `assess` read, so one MCG_CAP says exists. Zero clears its
+            // record.
             unsafe { wrmsr(MC0_STATUS + 4 * bank, 0) };
         }
     }
     // SAFETY: CPL 0; clearing MCIP is what the handler of a machine check must do before it
     // resumes, and only affects how the next machine check is delivered.
-    unsafe { wrmsr(MCG_STATUS, status & !MCG_MCIP) };
+    unsafe { wrmsr(MCG_STATUS, status & !mca::MCG_MCIP) };
     Ok(())
 }
 
@@ -2510,6 +2488,64 @@ fn recover_msr_probe(frame: &mut ExceptionFrame, here: crate::trap::Here<'_>) ->
     }
     frame.rax = frame.error_code;
     frame.rip = (probe_recover as *const ()).addr() as u64;
+    true
+}
+
+/// `dispatch`'s recoveries on its fatal and #BP tail, in one call, cold and out of line: an MSR
+/// probe's #GP ([`recover_msr_probe`]), then the single-step trap at `syscall_entry`
+/// ([`resume_entry_step`]). One call, with `recover_msr_probe`'s own signature, keeps `dispatch`'s
+/// code the base's: TASKS item 305's first build called the two in turn from `dispatch`, and the
+/// compiler then merged blocks so that a ring-3 fault the hook resumes ran one jump more (ADR-0018
+/// V1; TASKS item 305's static counts).
+#[cold]
+#[inline(never)]
+fn recover_on_tail(frame: &mut ExceptionFrame, here: crate::trap::Here<'_>) -> bool {
+    recover_msr_probe(frame, here) || resume_entry_step(frame)
+}
+
+/// DR6.BS: the debug exception was a single-step trap.
+const DR6_BS: u64 = 1 << 14;
+/// DR6's low half. In 64-bit mode its bits 63:32 are reserved and must be written as zero, and a 1
+/// written there raises #GP(0) (Intel SDM 093, Vol. 3B §20.2.3), which says nothing of how they
+/// read. So a value read from DR6 is written back through this mask.
+const DR6_LOW: u64 = 0xFFFF_FFFF;
+
+/// `dispatch`'s #DB branch (TASKS item 305; finding A-1 of TASKS item 287's review). A program
+/// that sets RFLAGS.TF with `popfq` and runs `syscall` next runs SYSCALL with TF set: FMASK
+/// clears TF only as part of SYSCALL, so a single-step trap follows it. Without FRED, which the
+/// kernel does not use, the processor takes that trap in ring 0 before `syscall_entry`'s first
+/// instruction: on IST4, with the kernel's CS and the program's GS base, as `syscall_entry` has
+/// not yet run its `swapgs`. That is an inference from the Intel SDM, order 325384-093US
+/// (September 2026): Vol. 3B §20.3.1.4's rule for single-step traps, read with Vol. 3A §8.3.3 on
+/// what FRED does instead. Neither Intel nor AMD states the case.
+///
+/// Such a frame ([`crate::trap::is_entry_step`]) is resumed: the frame's RFLAGS is SYSCALL's,
+/// with TF and IF already cleared, so IRETQ returns to `syscall_entry` in ring 0, without `swapgs`
+/// (the saved CS is ring 0), and the system call runs as if no trap had come. DR6's single-step
+/// bit is cleared, so no later #DB reads this step as its own; DR6 is not tested, as it is sticky
+/// and the frame alone decides. Any other ring-0 #DB still stops the processor. This reads only
+/// the frame, DR6 and statics addressed RIP-relative: nothing through GS, which is the program's.
+/// Cold and out of line, called on `dispatch`'s fatal and #BP tail by [`recover_on_tail`], after
+/// [`recover_msr_probe`].
+#[cold]
+#[inline(never)]
+fn resume_entry_step(frame: &ExceptionFrame) -> bool {
+    let entry = (syscall_entry as *const ()).addr() as u64;
+    if !crate::trap::is_entry_step(frame.vector, frame.cs, frame.rip, entry) {
+        return false;
+    }
+    let dr6: u64;
+    // SAFETY: CPL 0, in the trap entry with interrupts off. Reading DR6 has no side effect but on
+    // the flags, which Intel leaves undefined after a move from a debug register and which this
+    // block does not claim to preserve.
+    unsafe { asm!("mov {}, dr6", out(reg) dr6, options(nomem, nostack)) };
+    // SAFETY: as above. The value written is the one read with BS cleared and bits 63:32 cleared:
+    // those must be written as zero ([`DR6_LOW`]), so the write rests on nothing they read as. Every
+    // other bit of the low half, reserved ones included, is written back as the processor gave it,
+    // and BS only tells a #DB's handler that a single step raised it. The flags are not preserved,
+    // as above.
+    unsafe { asm!("mov dr6, {}", in(reg) dr6 & !DR6_BS & DR6_LOW, options(nostack)) };
+    ENTRY_STEPS.fetch_add(1, Ordering::SeqCst);
     true
 }
 

@@ -774,7 +774,7 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
     - **What:** a second parser of ONBF images, written from `docs/spec/ONBF.md` and its errata by a different session that does not read `onbf-format`, host-only, which must agree with the first on the whole corpus (the fuzz seeds, the malicious corpus and the images the build makes). A disagreement is a specification bug, settled in the errata.
     - **Why now:** ONBF v1.0 becomes final only after §13's tests pass, and item 6 had no TASKS item.
     - **The clean room's excluded files, 2026-12-11** (the Founder session's rulings of that day, owner item 440, after TASKS item 302's exposure). The list names source files as well as the artifacts they produce: any file that holds the excluded crates' names and settings is excluded too.
-      - **For the second side** (lane D, and any session writing or reviewing the second parser): `runtime/vnbf/format`, `developer-tools/vnbf-pack`, `developer-tools/vnbf-sign` and the rest of `runtime/vnbf`; `tests/vnbf-nversion/first/`; the fuzz targets `vnbf_image`, `vnbf_image_built`, `vcbor` and `vcbor_built`.
+      - **For the second side** (lane D, and any session writing or reviewing the second parser): `runtime/vnbf/format`, `developer-tools/vnbf-pack`, `developer-tools/vnbf-sign` and the rest of `runtime/vnbf`; `tests/vnbf-nversion/first/`; the fuzz targets `vnbf_image`, `vnbf_image_built`, `vcbor` and `vcbor_built`; and three checks in xtask's `main.rs` that `cargo xtask check` runs, `check_signing_path`, `signing_has_no_secret_branches` and `signing_stays_off_the_os_lint`, since they read `vnbf-sign`'s assembly and may name its functions (the Founder session's note of 2026-12-11; the lead sentence above already covered them).
       - **For every session but the second side's own writer:** the compare and second-side hunks of `tests/vnbf-nversion`.
       - **For every session:** the bodies of xtask `main.rs`'s signing and tamper functions (`tamper_scenario`, `pack_kernel_to`, `tampered`, `sign_kernel`, `flipped`, `signature_fields`, `substituted`), found by listing the file's function boundaries before reading any range.
       - **For every lane and every cloud brief:** `developer-tools/xtask/src/coverage.rs` itself and anything under `coverage/`, with the coverage job's artifact and every lcov file `cargo xtask coverage` writes under `target/xtask/coverage/`. Only a coverage step's table of packages and counts may be read.
@@ -1639,6 +1639,15 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
     - **What.** A ring-0 #DB whose saved RIP is `syscall_entry` is recognised before any GS-relative access, since GS is still the user's; it clears DR6's single-step bit and resumes. Any other ring-0 #DB still stops as today.
     - **Tests.** A boot proof in which a planted ring-3 program runs `popfq` with TF set, then `syscall`, and must go on. That boot is also the evidence for the inference, on CI's KVM runs and under TCG alike: if KVM shows no #DB there, that is recorded, the fix stays as defence, and the severity is lowered with the evidence. A control with the recognition removed must fail the boot where the #DB arrives. A host test of the decision. Today's single-step proof runs a `nop` under TF, so nothing tests TF across SYSCALL.
     - **When.** It does not hold the alpha: every program the alpha runs is first-party and carried in the kernel. It lands before any build that runs a program not built from this repository, and before the first real machine.
+    - **Planned and ruled on 2026-12-11.** Lane A's plan was accepted by the coordinating session with its answers Q1 to Q4: the frame is recognised by vector 1, CS exactly `KERNEL_CODE` and RIP `syscall_entry`; DR6 is cleared but not tested; the proof passes with N = 0 or 1 everywhere, and N is recorded; the program ends by its own #DB in ring 3. Its item 5, a reading only, asked whether an NMI, a machine check or a double fault at the same instruction reads anything through GS. Lane A's answer, from the code at `cf1f2d60`: no. The kernel reads through GS only in `cpu::read_index`, behind `this_cpu` and `local`, and in `syscall_entry` after its own `swapgs`. The NMI branch finds its processor by its NMI stack (`stop::taken`); the recoverable #MC reads only MSRs; the fatal tail claims the report by the APIC's ID (`stop::claim`) and writes through the console's urgent path, none of which calls `this_cpu`. Ring 3 cannot choose its GS base: CR4.FSGSBASE is off on every processor, and no system call writes IA32_GS_BASE or IA32_KERNEL_GS_BASE. Not tested.
+    - **2026-12-11: built** by lane A on `claude/lane-a-t305`, cut from `main` at `cf1f2d60`; the code is `d85d3092` and `22d68033`. Not on `main`. Its section is under "Task contracts", as "305.". **No person has reviewed it.**
+      - **Under QEMU's software processor, N is 0 in every boot:** TCG raised no ring-0 #DB for SYSCALL with TF set. TF came back in the RFLAGS that SYSCALL saved in R11, which the kernel restored with IRETQ, and the program ended by its own #DB in ring 3. So the control C305-1 cannot reach its path under TCG: not run, not counted (the coordinating session's ruling of that day, option 1 of lane A's two).
+      - **What holds the recognition:** the host test of `is_entry_step`, and CI's KVM boots, where a boot that prints N = 1 and goes on is the evidence that the recognition resumed on that runner's processor. Without it, `dispatch` halts on any ring-0 #DB, so such a boot would stop and its job would be red. There is no KVM control: it would need a pushed plant, and plants are never pushed.
+      - **If every KVM job shows N = 0,** the record says so, and the severity goes to the coordinating session and role 16 with that evidence, the fix kept as defence.
+      - **Merged** with `land/batch-30` at `1b919dc2` as `1947184e`, to land with item 327's first piece as one pull request from `claude/lane-a-t327` (the coordinating session, 2026-12-11). The gates on the merged code passed, with N = 0 in all 71 boots that reached the case. The entry under "Task contracts" holds them.
+    - **Landed** on `main` on 2026-12-12, with item 327's first piece: PR 393, merge `817f517a`, on the Founder session's word (owner item 441). **No person has reviewed it.**
+      - **CI's KVM boots gave N = 0 in every boot,** in the pull request's run at `75b99489`: 58 of 58 on an Intel Xeon Platinum 8573C (family 6, model 207, stepping 2), and 58 of 58 on an Intel Xeon 6975P-C (family 6, model 173, stepping 1). In each, the program went on and ended by its own #DB in ring 3, so the ring-0 inference did not hold on those two processors under KVM: the SDM allows it but does not require it, and these boots favour the other reading (`docs/research/2026-12-12-tf-across-syscall.md`). No AMD processor has run them. So no processor makes `THREAT_MODEL_SYSCALLS.md` row E2 **Boot** for TF across SYSCALL: it stays **Host**, and the fix stays as defence. Role 16 ruled SF-19 **Medium** from this merge, and not closed: it closes on a boot that prints N = 1 and goes on, with C305-1 stopping the processor on the same one, or on a vendor's statement (`SECURITY_FINDINGS.md`, the Rulings, 2026-12-12; accepted by the Founder session).
+      - **The runners, not this change.** The 8573C runner's hypervisor offered the guest no enhanced IBRS, no IBPB and no branch isolation between sibling threads. So its kernel boots' alpha screen read "85 of 87 checks passed", with the speculation controls and the remapped I/O APIC failed "as expected here": the pattern of `main`'s AMD EPYC 7763 runner at `e62fe8c1`. The 6975P-C runner offered enhanced IBRS and IBPB, and the kernel counts enhanced IBRS on Intel as keeping sibling threads apart, so its line read "not offered: nothing". It read 86 of 87, with only the remapped I/O APIC failed, as on `main`'s 6975P-C run at `e62fe8c1`. This change does not touch that code.
 306. **The package test misses changes to crates the kernel and the loader link (TASKS item 287, finding C287-C1, low; TASKS item 293). Numbered by the coordinating session on 2026-12-11 from TASKS item 287's review (`docs/engineering/REVIEW_2026-12-09_*.md`), under the Founder session's rulings of that day (owner item 440); lane C, after item 303, and before the alpha if lane C is free.**
     - **What.** `package.yml`'s two path lists name every crate the kernel and the loader link, the root `Cargo.toml` and `Cargo.lock`. Better: a host test derives that list from `cargo metadata` and refuses `package.yml` if a path is missing, so the list cannot drift.
     - **Tests.** The host test, with a control that removes one path and must fail.
@@ -1668,10 +1677,12 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
 314. **The merge rule's judge does not hold its own job list (TASKS item 287, finding C287-C3, low; TASKS item 229). Numbered by the coordinating session on 2026-12-11 from TASKS item 287's review (`docs/engineering/REVIEW_2026-12-09_*.md`), under the Founder session's rulings of that day (owner item 440); lane C, after item 317.**
     - **What.** `refusals` in `developer-tools/xtask/src/merge_rule.rs` requires a result for every job in its own `JOBS`. Item 229's limit stands: a pull request's own workflow can replace the judge.
     - **2026-12-11: built** by lane C on `claude/lane-c-t314`, from `main` at `cf1f2d60`, under the coordinating session's ruling of that day on decision 1 and the Founder session's on decision 2. The entry under "Task contracts" holds them. Not on `main`. **No person has reviewed it.**
+    - **Landed** on `main` on 2026-12-11, in batch 30 with TASKS items 317 and 315: PR 385, merge `3d469df1`, on the Founder session's word (owner item 441). **No person has reviewed it.**
 315. **`cargo-fuzz` is pinned by version alone (TASKS item 287, finding C287-C4, info to low; CLAUDE.md §60). Numbered by the coordinating session on 2026-12-11 from TASKS item 287's review (`docs/engineering/REVIEW_2026-12-09_*.md`), under the Founder session's rulings of that day (owner item 440); lane C, after item 314.**
     - **What.** Install it the way `cargo-deny` is installed, by the `.crate` file's SHA-256, or record a ruling like R143-13.
     - **Ruled 2026-12-11** by the Founder session under owner item 440 (security register SF-30): the `.crate` file's SHA-256 pin, as role 16 preferred, since `cargo-fuzz` runs before the seal and sees a finding's input in the clear (SF-18). No ruling like R143-13 is recorded. The test: a planted wrong hash fails the install, as for `cargo-deny`.
     - **2026-12-11: built** by lane C on `claude/lane-c-t315`, from `main` at `b9da7cf4`, under the ruling above and the coordinating session's answers of the same day. The entry under "Task contracts" holds them. Not on `main`. **No person has reviewed it.**
+    - **Landed** on `main` on 2026-12-11, in batch 30 with TASKS items 317 and 314: PR 385, merge `3d469df1`, on the Founder session's word (owner item 441), with role 16's condition IF1. **No person has reviewed it.**
 316. **The rest of the review's findings in areas A and E, as one batch (TASKS item 287: A-6, A-7, A-9 to A-15, E-4 to E-17, and the info and latent items of both). Numbered by the coordinating session on 2026-12-11 from TASKS item 287's review (`docs/engineering/REVIEW_2026-12-09_*.md`), under the Founder session's rulings of that day (owner item 440); normal priority, given to lanes in units by the coordinating session.**
     - **What.** Each finding as `REVIEW_2026-12-09_A.md` and `E.md` give it, read again against the code before it is built, with a regression check each.
     - **Not built:** A-8, which is SF-4 in the security register; and the `shootdown.rs` item, since that file stays unchanged.
@@ -1682,6 +1693,9 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
     - **C14.** The `check` job's checkout gets `fetch-depth: 0`, or the document gate fails on a shallow clone, so its history half reads the whole pull request.
     - **Tests.** A control for each: a planted domains failure the judge must refuse, and a planted shallow clone the gate must refuse or the job must not have.
     - **2026-12-11: built** by lane C on `claude/lane-c-t317`, from `main` at `b1f53402`, under the coordinating session's rulings of that day: every phrase the kernel prints on such a failure is added, the table stays in `main.rs`, and C14 takes both changes. The entry under "Task contracts" holds them. Not on `main`. **No person has reviewed it.**
+    - **Landed** on `main` on 2026-12-11, in batch 30 with TASKS items 314 and 315: PR 385, merge `3d469df1`, on the Founder session's word (owner item 441). **No person has reviewed it.**
+      - The keeper session's gates for batch 30 found no boot line with any of the five phrases this item adds.
+      - **On CI,** attempt 1 of the pull request's run failed one job, the AML interpreter against ACPICA's `acpiexec`, while it built QEMU: the runner image's own Microsoft package source refused `apt-get update`. The merge rule judged that job red, as it should. The Founder session ruled it a transient runner fault and reran the failed jobs once, and attempt 2 passed every job. No task was numbered for it.
 318. **A server with more than four I/O APICs gets no keyboard, and the boot still passes (TASKS item 287, finding E-18, medium for the Server edition; ADR-0014; TASKS item 296). Numbered by the coordinating session on 2026-12-11 from TASKS item 287's second pass (`docs/engineering/REVIEW_2026-12-09_*.md`), under the Founder session's rulings of that day (owner item 440); lane A, after the alpha, after item 311.**
     - **What.** The MADT's I/O APIC and override lists in `framekernel/src/irq.rs` are sized as `pcie.rs:606` already sizes the same list, every I/O APIC is used, and the record says whether "IRQ 1 is not routed" should still count as a pass.
     - **Tests.** Host tests with a planted MADT of 5 and more I/O APICs, and one with IRQ 1's GSI on the second.
@@ -1719,6 +1733,8 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
       - **Then SMCA.** Bank reading from APM Vol. 2 r3.46 §9.3.3, up to 64 banks through the MCAX range where CPUID says it exists, before the first real AMD machine.
       - **HWP_STATUS.** The acknowledgement writes 1 to bits 4 and 5 only when CPUID.06H:EAX[16] is set; otherwise 0. Every write still goes through `probe_wrmsr`, with a fault reported. The record says the two volumes disagree, and that a processor's own answer needs hardware or Intel's word.
     - **Tests.** Host tests: a bank count above what the kernel reads is fatal; the acknowledgement's value with and without EAX[16]. The SMCA reading's own tests come with it.
+    - **2026-12-11: the first piece built** by lane A on `claude/lane-a-t327`, cut from item 305's merged head `1947184e`, on the coordinating session's ruling on its plan that day; the code is `91457c32`, with a note corrected in `e1449914`. It lands with item 305, as one pull request. Not on `main`. Its section is under "Task contracts", as "327, first piece.". The SMCA and HWP_STATUS pieces come after the alpha. **No person has reviewed it.**
+    - **The first piece landed** on `main` on 2026-12-12, with item 305: PR 393, merge `817f517a`, on the Founder session's word (owner item 441). The SMCA and HWP_STATUS pieces are still to come. **No person has reviewed it.**
 328. **UMIP is proven on the boot processor only (TASKS item 287, finding A-23, low). Numbered by the coordinating session on 2026-12-11 from TASKS item 287's review (`docs/engineering/REVIEW_2026-12-09_A.md`'s second pass), under the Founder session's rulings of that day (owner item 440); lane A, after the alpha.**
     - **What.** UMIP is held to on every processor, not only on the boot processor: the application processors' checks and the control-state check cover it. A low fix (the Founder session's ruling 7). It is SF-36 in the security register.
 329. **The rest of area A's second pass, as one batch (TASKS item 287: A-21, A-24 to A-33, A-35, A-36, A-38 and A-39). Numbered by the coordinating session on 2026-12-11 from TASKS item 287's review (`docs/engineering/REVIEW_2026-12-09_A.md`'s second pass), under the Founder session's rulings of that day (owner item 440); normal priority, after the alpha, given to lanes in units by the coordinating session.**
@@ -1727,11 +1743,39 @@ Nothing else is forgiven or run again, and nothing in the kernel changes. Host t
 330. **A `vnbf-pack` test fails only when run as root (TASKS item 287, from the cloud Project's build-check thread, low). Numbered by the coordinating session on 2026-12-11; lane C, after item 315.**
     - **What.** Find the test, and make its result independent of the user it runs as, or record why it cannot be. CI and the developers' machines do not run tests as root, so nothing fails there today.
     - **Never lane D**, which never sees `vnbf-pack`.
+    - **2026-12-11: built** by lane C on `claude/lane-c-t330`, from `main` at `3e63367a`, under the coordinating session's word of that day. The entry under "Task contracts" holds it. Not on `main`. **No person has reviewed it.**
+    - **Landed** on `main` on 2026-12-12, in batch 31 with TASKS items 333 and 332: PR 386, merge `e62fe8c1`, on the Founder session's word (owner item 441). **No person has reviewed it.**
 331. **A timer refusal with an undecided rate says "APIC timer is wrong" (low; CLAUDE.md §1 role 26, §69; TASKS items 266 and 278). Numbered by the coordinating session on 2026-12-11 from a boot in the cloud Project reported by the Founder session that day (owner item 440); lane A, after the alpha.**
     - **The data point.** A boot of `main` at `b1f53402` under QEMU's software processor, with 65 virtual processors on four real cores and no KVM, outside every host CI declares. `boot-matrix` under the Intel IOMMU was refused on the first of four timer runs, and the line ended "period undecided, run 1 of 4): APIC timer is wrong". `boot-test` on the same host passed the timer and stopped on "CPU accounting not measured", which the boot test fails as TASKS item 278 requires. Neither is a finding against the kernel, and no more boots of that size run in the cloud: CI covers them.
     - **What holds.** In `framekernel/frame/src/apic.rs`, `tick_verdict` judges a wrong delivery before an undecided rate, and `hosted_verdict` excuses late interrupts only when the rate is decided and in bounds (TASKS item 266). So the refusal is the designed fail-closed result: with no rate decided, the kernel cannot tell a slow timer from a slow host. That stays.
     - **What.** The refusal line, printed in `framekernel/frame/src/timer.rs`, says what was measured: when the rate is undecided, it says that the interrupts came wrong and the rate was not decided, rather than that the timer is wrong. The verdict, the refusal and every boot test stay unchanged. xtask matches the line's ending as `TIMER_WRONG` in `main.rs`, so its matcher and any scenario that expects the line change with it, in the same commit.
     - **Tests.** A host test of the line's words for each pair of rate and delivery that refuses, and a boot whose refusal is planted with an undecided rate, read by xtask as a refusal.
+332. **A `vnbf-pack` test expects the public key files to be exactly 0644, whatever the umask (low; CLAUDE.md §59, §60). Numbered by the coordinating session on 2026-12-11 from what lane C found while planning TASKS item 330; lane C, after item 330.**
+    - **The finding.** `developer-tools/vnbf-pack/tests/rustc_kernel.rs` asserts that `keygen`'s public files have exactly mode 0644. They are created with a mode that the process's umask narrows, so a developer whose umask is 027 or 077 fails the test, though nothing is wrong with the files. It does not depend on running as root, which is item 330.
+    - **What.** A plan first, before any code. It weighs the tool setting the public files' mode explicitly, whatever the umask, against the test accepting the mode the umask leaves, and says which the key files' security wants. The private key files must never become wider than they are today, under any umask.
+    - **Tests.** The chosen behaviour under umasks 022, 027 and 077, run as the developer, never as root, with the private files' modes checked in each.
+    - **Never lane D**, which never sees `vnbf-pack`.
+    - **2026-12-11: built** by lane C on `claude/lane-c-t332`, from `main` at `3e63367a`, under the coordinating session's word of that day. The entry under "Task contracts" holds it. **No person has reviewed it.**
+    - **Landed** on `main` on 2026-12-12, in batch 31 with TASKS items 333 and 330: PR 386, merge `e62fe8c1`, on the Founder session's word (owner item 441). **No person has reviewed it.**
+333. **The coverage step stops at its 50-minute limit and writes no report (low; CLAUDE.md §72; TASKS item 161). Numbered by the coordinating session on 2026-12-11 at the Founder session's request (owner item 440); lane C, plan first.**
+    - **What was seen.** In the job "coverage of the host tests", the coverage step reached its 50-minute limit and wrote no report: first on `main`'s push run at `8804a3ec` and on batch 29's pull request at `f1bee7d7`, which the Founder session read from the jobs' annotations and timings alone. Lane C then read the timings of the 31 most recent coverage runs and found 16 that reached the limit, so the report is lost about half the time. The job fails nothing, so no run was blocked.
+    - **What.** Set the job's time budget against its real duration, measured across recent runs from the jobs' and steps' start and end times as GitHub records them, with a margin. If the time itself must come down, say how. The change is made in `ci.yml`, or on the xtask side.
+    - **Within item 164's clean room.** No session opens the coverage step's log, artifact or lcov files, `developer-tools/xtask/src/coverage.rs` or `coverage/` to diagnose it. Only a coverage step's table of packages and counts may be read. An edit to `coverage.rs`, if one is needed, is given to the keeper in words and made by the keeper alone.
+    - **The API.** Reading the runs' timings uses GitHub's API sparingly: one read per run, never a fast poll (the Founder session's rule of 2026-12-11, after four waiters polling every 3 seconds spent the whole hour's allowance).
+    - **2026-12-11: its first change built** by lane C on `claude/lane-c-t333`, from `main` at `3e63367a`, under the coordinating session's word of that day: the step's limit is 100 minutes and the job's 110 while the duration is measured, and a first step reports the runner's processor. The entry under "Task contracts" holds it. **No person has reviewed it.**
+    - **Landed** on `main` on 2026-12-12, in batch 31 with TASKS items 330 and 332: PR 386, merge `e62fe8c1`, on the Founder session's word (owner item 441). **No person has reviewed it.**
+      - **Its second change waits** for ten readings: every completed coverage run with the 100-minute limit, from PR 386's own run on, pull requests and pushes to `main` alike, each read from the jobs API's timing of the step "Measure what the host tests cover" and from the notice of "Which processor is this?" only (the Founder session's ruling of 2026-12-11, under owner item 440). A run stopped at the limit goes to the Founder session.
+      - **Reading 1:** PR 386's run, attempt 1: the step took 27 min 5 s and the job 27 min 31 s, on an AMD EPYC 9V74 (family 25, model 17).
+334. **The alpha's texts say "QEMU only" as an instruction, not a description (low; SF-19 and SF-31; `SECURITY_FINDINGS.md`, the Rulings, 2026-12-12). Numbered by the coordinating session on 2026-12-12, from the Chief Security Architect session's recommendation, which the Founder session accepted under owner item 440; lane D, plan first, documents only, before the alpha's release.**
+    - **Why.** The project's own first boot on a real machine is SF-31's and SF-19's deadline, so neither finding holds the alpha. What protects a tester is that build 0 is never started on a computer, since it meets none of the roadmap's "Before a first boot on a machine in scope" list. Today the alpha's texts only describe that: `developer-tools/alpha-package/src/START-HERE.txt` (lines 8 and 9) and `docs/ALPHA_TEST_GUIDE.md` (line 26) say it "starts in QEMU only, and not on a computer itself".
+    - **What.** Both say it as a plain instruction: do not start build 0 on a computer itself, only through the alpha's launcher in QEMU, with a one-line reason, that it has none of the protections a real machine needs.
+    - **One question, answered in the plan in a line or two, with nothing built:** could the loader refuse to start build 0 when no hypervisor is present (CPUID leaf 1, ECX bit 31), and at what cost? It must not touch the project's own first boot on a real machine later. It is built only on the Founder session's word.
+335. **The processor table follows Intel's ISE reference 319433-063 (low; CLAUDE.md §24; ADR-0009 Amendment 1; TASKS item 16). Numbered by the coordinating session on 2026-12-12 at the Founder session's request (owner item 440), from the Chief Researcher session's revised reading of revision 063 against the records' 062; lane A, after items 305, 327 and 22, with no cut before they land.**
+    - **What 063 changes.** Nova Lake (12_01H, 12_03H) and Diamond Rapids (13_01H) are unchanged. It adds Razor Lake, desktop (12_06H, 12_0AH) and mobile (12_07H, 12_09H), and Coral Rapids (13_08H, a server part). The family-12h-and-above rule already puts these in scope, but the boot line names no product for them. 063's Table 1-1 has no family-6 rows; every family-6 signature that cites 062 is in SDM Vol. 4 -093's Table 2-1, so none loses its Intel source.
+    - **What.** In `framekernel/frame/src/cpuident.rs`: `IntelFutureFeatures` and its doc comment cite 063; the family-6 rows that 063 does not list keep `IntelSdmVol4` (and `IntelMicrocode` where present) and drop `IntelFutureFeatures`; Razor Lake (desktop and mobile, as 063 splits them) and Coral Rapids get named rows cited to 063, with host tests beside Nova Lake's.
+    - **Records.** A dated note in `docs/research/2026-11-12-cpu-identification-table.md` moves I3 to 063 and corrects its line on Diamond Rapids: Intel's revision history credits revision 054 (October 2024), not 062, with adding it. A dated evidence note goes under ADR-0009's "As built"; the rule does not change, so there is no amendment.
+    - **Noted, not built.** CPUID.07H.02H:EDX[9], new with Razor Lake, reports the SPEC_CTRL bits that `docs/research/2026-11-10-speculation-processor-hardening.md` §3.2 already holds (bits 11 to 14, SSBD_U, SSBD_S, PSFD_U and PSFD_S). It is a design point for ADR-0017 Z4's later program interface, and Z4 keeps SSBD and PSFD off. Leaf 6 EAX bits 24 and 25 go in the HWP work's notes.
+    - **Conditions.** 063 is read whole, in memory, from the specifications folder (owner items 542 and 543); paraphrased only, with no table copied. package-test runs before the hand-over if the boot line's text or markers change. It lands by owner item 441's path.
 
 ## Waiting on the owner
 
@@ -15752,7 +15796,7 @@ Numbered by the coordinating session on 2026-12-07, on the Chief Security Archit
     - its `uses:` are exactly the pinned checkout and the pinned upload-artifact;
     - its one upload step is exactly as committed;
     - its commands are exactly its five, in order, its only shell is `bash`, and the fuzz step itself runs under `shell: bash` (the Chief Security Architect's §12);
-    - no line names `gh`, `curl`, `wget` or another program that sends files;
+    - no line names `gh`, `curl`, `wget` or another program that sends files. One script is the exception, and only it: the job's second command runs `.github/ci/install-cargo-fuzz.sh`, a test holds that script whole, and it runs `curl` once, to download one crate, `cargo-fuzz` at its pinned SHA-256, from `static.crates.io` before any target builds (TASKS item 315; the Chief Security Architect's condition IF2 of 2026-12-11);
     - nothing names a cache, a container or a service;
     - its own keys are exactly the eight it holds: `name`, `needs`, `if`, `runs-on`, `timeout-minutes`, `strategy`, `env` and `steps`; its `env` is `TARGET` alone; and a step's keys are only `name`, `if`, `continue-on-error`, `uses`, `with`, `run` and `shell`. So `defaults:`, a step's `working-directory:` or `env:`, and any other variable are refused (RR2, §12).
   - **The frame (FR3).** Another host test holds the workflow's frame:
@@ -17414,7 +17458,7 @@ Numbered by the coordinating session on 2026-12-11; lane C, under the Founder se
 
 **The ruling** (the Founder session, 2026-12-11, under owner item 440; SF-30): pin the `.crate` file's SHA-256, as role 16 preferred. No ruling like R143-13 is recorded. The test: a planted wrong hash fails the install, as for `cargo-deny`.
 
-**Role 16's condition IF1** (the Chief Security Architect, 2026-12-11, before PR 384 merges; a second commit of this item): `fuzz.rs` holds the installer whole, against the test's own copy of its text, so a line added anywhere in it is refused, not only a change to the lines the other checks name. A process left running past the install step could see a finding before it is sealed (SF-18). The copy is the script's exact text rather than its SHA-256: a change to the script must then change the copy in the same diff, where a reviewer reads both, and a problem quotes the lines that differ, where a digest would say only that the file changed. `the_installer_is_held_whole` plants a second `curl` that sends a file, and a line that leaves a process in the background. Each is named by one problem that quotes it, though the checks of the release, the digest and the order find nothing wrong with either. Role 16 also confirmed that no executed wrong-digest control is needed: under `set -euo pipefail`, every failure stops the script.
+**Role 16's condition IF1** (the Chief Security Architect, 2026-12-11, before PR 384 merges; a second commit of this item): `fuzz.rs` holds the installer whole, against the test's own copy of its text, so a line added anywhere in it is refused, not only a change to the lines the other checks name. A process left running past the install step could see a finding before it is sealed (SF-18). The copy is the script's exact text rather than its SHA-256: a change to the script must then change the copy in the same diff, where a reviewer reads both, and a problem quotes the lines that differ, where a digest would say only that the file changed. `the_installer_is_held_whole` plants a second `curl` that sends a file, and a line that leaves a process in the background. Each is named by one problem that quotes it, though the checks of the release, the digest and the order find nothing wrong with either. Role 16 also confirmed that no executed wrong-digest control is needed: under `set -euo pipefail`, every way the digest's check can fail stops the script.
 
 **The coordinating session's answers** (2026-12-11, on lane C's plan):
 1. **A third source: yes.** One read of crates.io's API record for cargo-fuzz 0.13.2, held in memory with nothing saved, taking only its checksum and whether it is yanked. No crate was downloaded, and no other version or crate was read. Had the three disagreed, the work would have stopped there.
@@ -17448,3 +17492,296 @@ The provenance file had recorded its first eight digits since TASKS item 144. Th
 - The installer is not run by any test. CI runs it once for each of the fuzz job's targets, on every pull request that changes code.
 - The development Mac's cargo-fuzz was built from the same crate, the one whose digest is pinned, by `cargo install --locked`. A new install on the Mac trusts crates.io's index, as before.
 - The release stays 0.13.2. A newer one is a toolchain task (CLAUDE.md §15), under the 14-day ruling.
+
+### 333. The coverage step reaches its 50-minute limit in about half the runs (owner item 377; TASKS item 161; low)
+
+Numbered by the coordinating session on 2026-12-11; lane C, under that session's word of the same day. Its line in the list is in that session's records branch. No person has reviewed this entry.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 333 |
+| Objective | The coverage job writes its report in every run, so the coverage owner item 377 asked for is measured each time. The step's limit is set against its real duration, with a margin |
+| Source ownership | In `.github/workflows/ci.yml`, the `coverage` job's two `timeout-minutes`, the comment on its step, and its new first step after the checkout, "Which processor is this?" |
+| Architecture contract | TASKS item 161's job: the step has a limit of its own inside the job's, and `continue-on-error`, so a run too long for its limit fails the step and not the job, and the steps after it still run |
+| Relevant specifications | GitHub's documentation, read on 2026-12-11 at about 20:03Z: a job on a GitHub-hosted runner may run for 6 hours; the free plan runs 20 jobs at once on standard runners; standard runners are free in public repositories; `ubuntu-24.04` there has 4 processors and 16 GB |
+| Required dependencies | None |
+| Security invariants | One new step, which runs `processor-report.sh` as the boot jobs do. No new action, permission or secret. The clean room of TASKS item 164 holds: nothing of the coverage step's output was read, and no session read `coverage.rs` for this item |
+| Performance constraints | The limits below. The job stays off the run's critical path |
+| Required tests | xtask's tests, which read `ci.yml`, `merge_rule`'s among them, and Clippy. Of their output only the summary and the names of failing tests are read: a failing test under `coverage` stops the work, and only its name goes to the coordinating session |
+| Actual deliverables | The two limits, the processor step, the comments, and this record. The second change, the limits set from the measuring, comes under this item later |
+| Acceptance | xtask's tests and Clippy, the product-name gate both ways, the 31 quick gates on a clean tree, both scans, and CI on the pull request |
+
+**The coordinating session's word** (2026-12-11):
+- **Q1, (a): measure, then set.** The step's limit goes from 50 to 100 minutes now, and the job's from 60 to 110. After the next 10 runs that run coverage, a second change under this item sets the step's limit to 1.25 times the longest duration seen, rounded up to 5 minutes, and the job's limit 10 minutes above that. A longest run over 80 minutes means cutting the time, not raising the limit.
+- **The five ways to cut the time** stay in lane C's plan. None is built. If the measuring crosses 80 minutes, the first three, which need `coverage.rs`, go to the keeper in words, and the last two, which take away part of owner item 377's figures, go to the Founder session, which will not take them without the owner.
+
+**The Founder session's word** (2026-12-11, under owner item 440): Q1 (a) stands, and Q2, the coverage job's processor line, is yes, within four limits:
+1. The processor is read only from `processor-report.sh`'s own notice annotation. The script writes it as a `::notice title=Processor (coverage)::…` line, and one call reads it for each completed run: `GET /repos/{owner}/{repo}/check-runs/{job id}/annotations`, where a job's id is its check run's. Nothing reads the job's summary for it, since the summary also holds the coverage step's figures, nor any log or artifact.
+2. Completed runs only, one read each, with no polling.
+3. If the processor could be had only from the coverage step's log, Q2 would be dropped.
+4. The report step runs before the coverage step. It is held by whatever tests already hold this job's steps and their order. It takes no path argument, since the processors job collects only the boot jobs' lines (`processor-*` artifacts), and the coverage job uploads none.
+
+**`coverage.rs` was not read for this item.** The coordinating session first asked the keeper whether `coverage.rs`'s tests hold the job's limits or its steps, then withdrew the request: its own tooling had refused a read of that file that day, and asking another session to read it would have worked around that refusal. So the change was built without that answer. xtask's tests were run, and only their summary and the names of any failing tests were read.
+
+**What the timings showed.** Lane C read GitHub's API on 2026-12-11 from 19:56Z, after the hour's limit reset, with no polling: two lists of `ci.yml`'s last 60 runs, and one jobs list for each of the 52 that had finished and were not cancelled, and for attempt 1 of `f1bee7d7`'s run. Only the coverage job's step names and their start and end times were kept. No log, summary, artifact or lcov file was opened.
+- **The runs:** from 2026-12-09 09:30Z to 2026-12-11 19:14Z. Of the 52 read, 21 changed documents only and skipped the job; 31 ran it.
+
+| | Runs | The step, in minutes |
+|---|---|---|
+| Finished within the limit | 15 | median 33.1, longest 48.3, shortest 23.8 |
+| Stopped at the 50-minute limit | 16 | 50.2 each, with no report |
+
+- **The two runs the coordinating session named** are among the 16: `main`'s push at `8804a3ec` (run 48790713643) and attempt 1 of pull request 382's at `f1bee7d7` (run 48848501846).
+- **A timeout reads as success.** The jobs API reports a step with `continue-on-error` that reached its limit as `success`. Only its duration, the limit plus the seconds the runner takes to stop it, shows the timeout.
+- **The finished runs group** at about 24, 29 to 36, and 45 to 48 minutes, and the groups interleave across the three days. So the duration follows the runner, not the tree. The job does not record its runner's processor.
+- **The job is off the merge path.** A run took 82 to 157 minutes, and the coverage job ended 25 to 60 minutes after its run began. The merge rule waits for it, but other jobs end later.
+
+**What the new limits cost,** at the count of 2026-12-11: 15 runs that day ran coverage, 105 a week.
+- **Today:** the job averages 42.1 minutes, about 4,400 runner minutes a week.
+- **Added,** only on the runs that reach 50 minutes now, about half: at most 50 minutes each, about 2,650 minutes a week. If the slowest runs take 55 to 65 minutes, as the groups suggest, it is 270 to 800 minutes a week.
+- **In money: nothing.** Standard runners are free in a public repository.
+- **A runner slot:** a slow coverage job holds one of the free plan's 20 for up to 110 minutes, where it held one for up to 60.
+
+**Limits.**
+- The 16 runs at the limit say only "more than 50 minutes". The second change rests on the next 10 runs, and if none of them is slow, on fewer than the slowest runner gives.
+- GitHub chooses each job's processor. The processor line records which one ran, and requires none.
+
+### 330. A `vnbf-pack` test fails only when run as root (TASKS item 287, from the cloud Project's build-check thread, low)
+
+Numbered by the coordinating session on 2026-12-11; lane C, under that session's word of the same day. No person has reviewed this entry.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 330 |
+| Objective | `vnbf-pack`'s test of finding F7 gives the same result whoever runs it, root included |
+| Source ownership | `the_command_line_reads_only_the_files_its_description_owns` and its helpers in `developer-tools/vnbf-pack/tests/rustc_program.rs` |
+| Architecture contract | Finding F7 of the review of 2026-11-14: `vnbf-pack carried` reads only the files its description owns in `--out`, and one it owns but cannot read stops it before anything is written |
+| Relevant specifications | POSIX `read`: a folder's bytes cannot be read, whatever the caller's privilege (`EISDIR`). A file's mode bits refuse an ordinary user and not root |
+| Required dependencies | None |
+| Security invariants | F7's two claims, each shown for every user: a file `--out` holds that the description does not own is never read, and an owned one that cannot be read refuses the run with nothing written |
+| Performance constraints | None |
+| Required tests | The test, changed, passing. The same read failure as before the change, with only the system's error text different. Two controls in a scratch copy: the tool reading every entry fails part 1, and the tool passing over an unreadable owned entry fails part 2 |
+| Actual deliverables | The test's change, and this record. No code of `vnbf-pack` changes |
+| Acceptance | `vnbf-pack`'s tests and Clippy, the product-name gate both ways, the 31 quick gates on a clean tree, both scans, and CI on the pull request |
+
+**The coordinating session's word** (2026-12-11):
+- Lane C may read `vnbf-pack`'s tests and the code they drive, for this item alone. Item 164's list keeps `vnbf-pack` from the second side, and lane C is not the second side.
+- Nothing written for this item goes to lane D.
+- No test runs as root, and none uses `sudo`.
+
+**Why the test depended on the user.** It made two files unreadable with mode `000`, and root reads such a file anyway:
+- **Part 2,** an owned stale `probe.9.bin` that cannot be read, must refuse the run with "cannot read". As root, the read succeeds. `carried::stale` then refuses the folder as not one the tool wrote to, since it holds no `probe.rs`. The run still exits 1 and writes nothing, but its error does not say "cannot read", so the test failed.
+- **Part 1,** a foreign `notes.txt` that cannot be read, must never be opened. As root, the test passed, but proved nothing: a read of the file would have succeeded too.
+
+This was shown from the code. No run was made as root. The crate's other tests that set modes, the key files' in `tests/rustc_kernel.rs`, read mode bits and use `create_new`, which root does not change.
+
+**The change.** Each unreadable file is now a folder of the same name. Reading a folder's bytes fails for every user, root included, on Linux and on macOS. The `mode` helper and its two calls that put the modes back are gone, and the test's doc says why it uses a folder. No code of `vnbf-pack` changes: the tool was right, and only the test's way of making a file unreadable depended on the user.
+
+**The same path as before** (the coordinating session's added proof). Run as lane C's own user, in a scratch copy at `3e63367a`, with one print of part 2's error added and no assertion changed:
+- **Before the change,** with mode `000`, part 2's error was "cannot read …/fresh/probe.9.bin: Permission denied (os error 13)".
+- **After it,** with a folder, it was "cannot read …/fresh/probe.9.bin: Is a directory (os error 21)".
+- **Both come from the one read-failure branch,** `write_description`'s `fs::read` of an owned entry in `developer-tools/vnbf-pack/src/main.rs`. They differ only in the system's error text. That branch reaches an entry by its name alone: it lists the folder and tests the name with `carried::owned`, and asks nothing of the entry's type, so a folder is never refused for being one.
+
+**The controls,** in the same scratch copy, never committed:
+- **(i) The tool reads every entry,** with `owned`'s filter taken out: the test fails in part 1, with "cannot read …/out/notes.txt: Is a directory (os error 21)". The refusal is the read's, not the type's.
+- **(ii) The tool passes over an owned entry it cannot read,** where it should stop: the test fails in part 2, since the run exits 0.
+
+**Limits.**
+- No run as root. The change rests on `read` refusing a folder whoever asks.
+- The key files' modes under a narrow umask, found while reading for this item, are their own item, TASKS item 332, numbered by the coordinating session on 2026-12-11.
+
+### 332. `vnbf-pack`'s key-file test fails under a narrow umask (TASKS item 330, found on the way; low)
+
+Numbered by the coordinating session on 2026-12-11; lane C, under that session's word of the same day. Its line in the list is in that session's records branch. No person has reviewed this entry.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 332 |
+| Objective | `vnbf-pack`'s test of its key files passes for every user, whatever their umask, and still holds the key files' security properties |
+| Source ownership | `command_line_keys` and its helpers in `developer-tools/vnbf-pack/tests/rustc_kernel.rs` |
+| Architecture contract | ADR-0011 Amendment 4, T1: `keygen` writes the private key asking for mode 0600 and the public halves asking for 0644, never over an existing path and all or none; the key reader accepts a key file only if its group and others have no bit |
+| Relevant specifications | POSIX `open` with `O_CREAT`: the file's mode is the mode asked for, less the bits the process's umask names. A umask only clears bits |
+| Required dependencies | None |
+| Security invariants | A private key file is never wider than `keygen` asks: no group or other bit, and its owner can read it. A public key file can be written by no one but its owner |
+| Performance constraints | None |
+| Required tests | The test, changed, passing under the umasks 022, 027 and 077. Today's test failing under 027 and 077. Two controls in a scratch copy: the private key asked at 0644, under umask 022, and the public files asked at 0666, under umask 002, each failing the test |
+| Actual deliverables | The test's change, and this record. No code of `vnbf-pack` changes |
+| Acceptance | `vnbf-pack`'s tests and Clippy, the product-name gate both ways, the 31 quick gates on a clean tree, both scans, and CI on the pull request |
+
+**The coordinating session's word** (2026-12-11), on lane C's plan:
+- **Q1, (b):** the test accepts what the umask leaves, and the tool does not change. A user's umask is their choice. Setting the modes exactly after creating the files, (a), would widen them against it for no protection: a public key being readable by others protects nothing. The item's condition, that a private key is never wider than it is now, holds under (b) with no code path that could break it.
+- **The private key's property** includes that its owner can read it. A key file narrowed to 0000 by an odd umask would be unusable, and the test names that rather than passing on it.
+- **The probes** are made in the test's own folder, with the same `create_new` and `mode` calls as `write_new`. Their doc comment says why, so that nobody later replaces them with a fixed 0644.
+- **No run as root, and no `sudo`.** The other umasks are set in a subshell, for one command, as lane C's own user.
+- Lane C may read `vnbf-pack` for this item, as for item 330. Nothing written for it goes to lane D.
+
+**Why the test depended on the user.** `write_new` creates each key file with `OpenOptions::mode`, which the process's umask narrows. The test asserted the modes exactly: 0600 for both private keys it makes, and 0644 for the two public files.
+- Under umask 022 or 002 the files come out 0600 and 0644, and the test passed.
+- Under 027 the public files come out 0640, and under 077 0600. The test failed on them, for files that are as safe as before, or safer.
+- The private key comes out 0600 under every usual umask. Only an odd one, such as 0277, narrows it, to 0400, which the reader still accepts.
+
+**The change.**
+- **`mode_left`** makes a probe file in the test's own folder the way `write_new` makes a key file, with `create_new` and `mode`. It reads the mode left, and removes the probe. The test makes two probes: one asking 0600 and one asking 0644.
+- **The key files are held to the probes:** each private key's mode equals the 0600 probe's, and each public file's equals the 0644 probe's.
+- **Two properties are asserted, whatever the umask:**
+  - `assert_private`: the owner can read the key, and its group and others have no bit;
+  - `assert_public`: no one but the owner can write the file.
+- **Under CI's umask 022,** the probes are 0600 and 0644, so the test asserts exactly what it asserted before.
+- **No code of `vnbf-pack` changes.**
+
+**The runs,** each umask set in a subshell for the one command, as lane C's own user, never as root. Today's test ran in a scratch copy at `3e63367a`, and the changed test on the branch:
+- **Today's test fails under the narrow umasks,** on the first public file:
+  - under umask 077, `fresh.ed25519` was 0600 (384), where the test asserted 0644 (420);
+  - under umask 027, it was 0640 (416).
+- **The changed test passes** under umask 022, the Mac's and CI's, and under 027 and 077.
+
+**The controls,** each a change to `keygen`'s modes in `src/main.rs`, planted in the same scratch copy with the changed test, never committed. Each fails the test:
+- **(i) The private key asked at 0644,** under umask 022: the key was 0644 (420), where the 0600 probe left 0600 (384).
+- **(ii) The public files asked at 0666,** under umask 002: `fresh.ed25519` was 0664 (436), where the 0644 probe left 0644 (420). Under 022 the umask would clear the bits this plants, which is why it runs under 002.
+
+**Limits.**
+- No run as root. The test reads mode bits, which a umask narrows the same way for root as for anyone else.
+- `assert_private`'s owner-read check cannot fail under any umask the runs used. It names a key that a umask such as 0477 would leave unreadable, and no run set one.
+
+### 305. A SYSCALL run with TF set no longer stops the processor (TASKS item 287, finding A-1; `SECURITY_FINDINGS.md` SF-19; `THREAT_MODEL_SYSCALLS.md` E2; CLAUDE.md §24, §58)
+
+Numbered by the coordinating session on 2026-12-11 from TASKS item 287's review. Its plan was accepted the same day, with the answers Q1 to Q4. Built by lane A on `claude/lane-a-t305`, cut from `main` at `cf1f2d60`; the code is `d85d3092` and `22d68033`, which put `dispatch`'s two tail recoveries in one call after the first static counts. Not on `main`. **No person has reviewed it.**
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 305 |
+| Objective | A program that sets RFLAGS.TF and runs `syscall` next does not stop a processor. Where the processor takes the single-step trap that SYSCALL leaves pending in ring 0, at `syscall_entry`, the kernel resumes it there and the call runs. Every other ring-0 #DB still stops the processor |
+| Source ownership | `framekernel/frame/src/trap.rs` (`is_entry_step` and its test); `cpu.rs` (`ENTRY_STEPS`, `entry_steps`, `DR6_BS`, `resume_entry_step`, `recover_on_tail` and its call in `dispatch`, in place of `recover_msr_probe`'s; the comment on `DEBUG_IST`); `proof_programs.rs` (`entry_step`); `framekernel/src/ipc_proof.rs` (the case in `abi_and_entry`); one marker in `developer-tools/xtask/src/main.rs`'s `ipc_markers` |
+| Architecture contract | `THREAT_MODEL_SYSCALLS.md` E2; ADR-0018 V1 (nothing new on a hot path); ADR-0017 (the exit's register zeroing and VERW unchanged); ADR-0011 N6 (the new `unsafe` is in `cpu.rs`, a file the gate lists) |
+| Relevant specifications | Intel SDM 325384-093US (September 2026): Vol. 3B §20.3.1.4, the rule for single-step traps, read with Vol. 3A §8.3.3 on what FRED does instead, as the Chief Researcher read them for the review. Where the trap is taken is an inference from those two sections; neither vendor states the case |
+| Required dependencies | None: `main` at `cf1f2d60` |
+| Security invariants | Only a #DB with vector 1, CS exactly `KERNEL_CODE` and RIP exactly `syscall_entry` is resumed; any other ring-0 #DB still reports and halts. The resume reads only the frame, DR6 and statics addressed RIP-relative, never through GS, which is still the program's. It returns through `exception_saved` with the saved ring-0 CS, so no `swapgs` runs. `shootdown.rs` unchanged |
+| Performance constraints | None on a hot path (ADR-0018 V1): the check is cold and out of line, on `dispatch`'s fatal tail, in the same call as `recover_msr_probe`. Shown by the static counts below |
+| Required tests | A host test of the decision; a boot proof with a program that sets TF and runs `syscall`, which must go on and print N, the resumes; the control C305-1, the recognition removed, under TCG; the static counts of `dispatch` and `exception_saved`, base and tip |
+| Actual deliverables | The code above, the proof's line and its marker, the host test, and the records |
+| Acceptance | The host tests, the kernel's Clippy, the 31 quick gates and the product-name gate, `check`, `boot-test` under VT-d and AMD-Vi, `boot-matrix`, and `package-test`; N read in CI's KVM boots before the merge word |
+
+**What it does.**
+- **The decision** (`trap::is_entry_step`, host-compiled, with `#![forbid(unsafe_code)]` as the rest of `trap.rs`): vector 1, CS equal to `KERNEL_CODE`, and RIP equal to the system-call entry's address. Nothing else is tested. With DR7 cleared at boot and no `int1` in the kernel, nothing else raises a #DB there. DR6 is not read to decide, as its bits are sticky.
+- **The resume** (`cpu::resume_entry_step`, `#[cold]` and `#[inline(never)]`): called on `dispatch`'s fatal and #BP tail, before the report, by `recover_on_tail` (also cold and out of line, with `recover_msr_probe`'s signature), after `recover_msr_probe`, which returns false for any vector but 13 before it reads anything through GS. On such a frame it clears DR6's single-step bit, BS (bit 14), so no later #DB reads this step as its own, counts the resume in `ENTRY_STEPS`, and returns. It writes DR6 back with bits 63:32 cleared too (`DR6_LOW`): 64-bit mode reserves them, requires them written as zero and raises #GP(0) for a 1, and says nothing of how they read (SDM 093 Vol. 3B §20.2.3). Masking removes the premise that they read as zero (the Chief Security Architect's reading of PR 393, 2026-12-12). `exception_saved` then returns to `syscall_entry` in ring 0, with SYSCALL's RFLAGS (TF and IF already cleared by FMASK), and the call runs as if no trap had come. The two moves to and from DR6 declare no `preserves_flags`, as Intel leaves the flags undefined after them (Q1). DR6.BS is as the SDM's chapter on the debug registers describes it; its section number was not re-read for this task. On 2026-12-12, for the mask, §20.2 was read whole from the local copy of SDM 093 (owner item 542): BS is bit 14, as in §20.2.3.
+- **The proof** (`ipc_proof.rs`, in `abi_and_entry`, after the single-step case): a program, pinned to the boot processor, reports 1, sets TF with `pushfq`, `or` and `popfq`, and runs `syscall` next. The call must report and return. The kernel returns with IRETQ, restoring the RFLAGS that SYSCALL saved in R11, TF with them, so the `nop` after the call traps in ring 3 and ends the thread with vector 1 (Q4). The line: "intuence-kernel: ipc: a program that set TF and made a system call went on: the call ran and returned, and it ended by #DB in ring 3: true; #DB at the system-call entry: N". N is the resumes during the case. It passes at 0 or 1 everywhere (Q2); more fails the proof.
+
+**N under QEMU's software processor: 0, in every boot:** the 66 boots of the gate turn that reached the case, 4 in `boot-test` and 62 in `boot-matrix`, on Intel's and AMD's IOMMUs and from 1 to 67 processors. TCG raised no ring-0 #DB for SYSCALL with TF set. TF came back in the RFLAGS that SYSCALL saved in R11, which the kernel restored with IRETQ, and the program ended by its own #DB in ring 3.
+- **C305-1** (the recognition taken out of `dispatch`) **cannot reach its path under TCG** (N = 0 in every boot): **not run, not counted.** The coordinating session's ruling of 2026-12-11 chose this, lane A's option 1. A debug-register breakpoint at `syscall_entry` was refused as a way to reach it: it raises a fault-class #DB, with another frame and RF to handle, so it would widen `dispatch`'s change and test something this task does not ship.
+- **What holds the recognition:** the host test locally, and CI's KVM boots. The two jobs "boots on a real CPU" (`boot-real-cpu`, on `ubuntu-24.04` and `ubuntu-26.04`) print the line in every kernel boot of their `boot-matrix`, and in the step "The processor as it is, nothing masked" (`-cpu host`, 4 processors); so does the weekly processor sweep. N is read per runner processor, from each job's processor report. On KVM a boot that prints N = 1 and goes on is the evidence that the recognition resumed on that processor: without it, `dispatch` halts on any ring-0 #DB, as before this task, so that boot would stop and its job would be red.
+- **No KVM control:** it would need a pushed plant, and plants are never pushed.
+- **If every KVM job shows N = 0,** the record says so, and the severity goes to the coordinating session and role 16 with that evidence, the fix kept as defence, as the finding's tests say.
+- **N under KVM:** not known yet. The coordinating session reads it from each KVM job of the batch's CI run before asking for the merge word, and adds the figures here.
+
+**The static counts** (ADR-0018 V1), by `llvm-objdump` of the release kernels that `cargo xtask build` made in this worktree, base `cf1f2d60` against the tip, with addresses, displacements and immediates masked, as (instructions, calls, locked instructions). Taken on 2026-12-11 in two turns of the lock, 18:46 to 18:47 UTC (the base and the first tip, `d85d3092`) and 19:07 UTC (the tip `22d68033`):
+- **`dispatch`:** (446, 23, 4) at both, the same sequence instruction for instruction. The one difference is the target of the call on the fatal tail: `recover_on_tail` in place of `recover_msr_probe`. So every path through `dispatch` runs the base's instructions.
+- **`exception_saved`** (75, 1, 0) and **`recover_msr_probe`** (57, 1, 0): identical.
+- **New, both cold:** `recover_on_tail` (19, 1, 0) calls `recover_msr_probe` and then jumps to `resume_entry_step` (20, 0, 1). That compares the frame's vector, CS and RIP before it touches DR6 or the count. Neither has an instruction with a GS prefix.
+- **The first layout** (`d85d3092`) called the two in turn from `dispatch`: (448, 24, 4), with `rbx` and `r14` swapping roles through the body and one block merged. A ring-3 fault the hook resumes (`UserFault::Resume`, such as a demand page) then ran one jump more: a `jmp` to the merged block, `mov rdi, rbx` and a `jmp` to the return, where the base runs the `mov` and the `jmp`. ADR-0018 V1 allows no such cost while a cheaper layout is known, so `22d68033` put the two behind one call. That comparison is also the check that the tool sees a change.
+
+**The compile turns,** Rust 1.100.0, QEMU 11.1.3's software processor on the development Mac, on AC power:
+- **17:45 to 17:49 UTC, the code of `d85d3092` before its commit:** the build, the kernel's and the frame's Clippy on their target and the host, xtask's Clippy, and the host tests (the frame's 488 with the new test, the kernel's 806, xtask's 1063) passed. The kernel boot passed under VT-d and under AMD-Vi, each with N = 0 and the verdict "degraded: 86 of 87 proofs passed; failed: speculation controls", which every boot under the software processor gives. `cargo fmt`'s check failed on the new test's layout; it was formatted before the commit.
+- **19:07 to 19:08 UTC, at `22d68033`:** the build, the same Clippy runs, the frame's 488 host tests, and the kernel boot under VT-d with N = 0, passed.
+
+**The gates,** at `6d68f46d`, 19:13 to 20:40 UTC on 2026-12-11, on the development Mac (QEMU 11.1.3's software processor, AC power, rustc 1.100.0). They ran in one turn of the lock, each step under a time limit that stops its process group, with the target removed first and the tree clean throughout:
+- the 31 quick gates (the keeper's script): all passed, in 70 s;
+- the product-name gate: passed, 1,696 files and their paths read;
+- `cargo xtask build`: passed;
+- the kernel's host tests: 806 passed and 1 ignored; its doc tests: 3;
+- `intuence-frame`'s host tests: 488 passed and 1 ignored, `is_entry_step`'s among them;
+- xtask's host tests: 1063 passed and 2 ignored;
+- the alpha package's host tests: 65 passed;
+- `cargo xtask check`: passed in 1356 s, 4047 passed and 34 ignored;
+- `boot-test`: passed, 20 of 20 scenarios, in 161 s; with `INTUENCE_QEMU_IOMMU=amd`, passed, 20 of 20, in 128 s. In each, the two boots that run the proofs (`kernel boot` and `typed keys`) gave the line with "went on" true and N = 0;
+- `boot-matrix`: passed in 3191 s. Each boot's serial record was copied as it ran: 266 boots, 0 not copied. **62 gave the line, each with "went on" true and N = 0**: the 53 with a kernel verdict, and 9 panic and stack-overflow boots that stop before one. Of the 53, 46 failed only QEMU's known speculation controls. 6 failed what their scenarios plant: the network card on another network, the NVMe store on the too-small partition, the random-number generator and network card without RDRAND and RDSEED, the planted firmware tables (two boots), and the late processors. The last, the 67-processor sparse machine's kernel boot, also failed scheduler fairness, with CPUs 22, 45 and 50's workers at about 2 to 1. Under the software processor that machine is one of the oversubscribed machines ADR-0013 Amendment 2 names, and the failure was let through, as in item 264's gate turn on the same machine. Item 305 changes nothing the scheduler runs;
+- `package-test`: passed in 65 s.
+
+**Merged with batch 30, and the gates on the merged code.** The coordinating session cleared this item as built at `d831ea50` on 2026-12-11, and ruled that it lands with item 327's first piece, as one pull request from `claude/lane-a-t327`.
+- **The merge.** `land/batch-30` at `1b919dc2` (`main` at `3e63367a`, with items 317, 314 and 315) was merged into `claude/lane-a-t305` as `1947184e`. Only records conflicted: in `SOURCE_PROVENANCE.md`, the rows of `framekernel`, `intuence-frame` and `xtask`, each of which now holds both sides' entries; and the end of this file, where this section follows item 315's, in landing order.
+- **Items 264 and 317 ask nothing more of this proof.** Its case runs inside the IPC check, which already has its begin line, so item 264's order check holds as it was. That check refuses the boot when it fails (`bootproof.rs`, "IPC and handles"), so it has no row in item 317's `PROOF_FAILURES`, which lists only the proofs that let the boot go on. The gate turn below ran both: xtask's host tests, `unlisted`'s among them, and every boot's begin lines.
+- **The gate turn.** Item 327's code was ready before this item's turn on `1947184e` began, so that turn was swapped for one on item 327's code at `91457c32`, which holds this item as merged (the coordinating session's ruling). It ran from 21:38 to 23:15 UTC on 2026-12-11, in the same conditions as above, and every step passed:
+  - the build; the kernel's and the frame's Clippy, on their target and the host; rustfmt's check;
+  - the 31 quick gates, in 53 s, and the product-name gate, with 1,700 files and their paths read;
+  - the host tests: the kernel's 811 passed and 1 ignored, and 3 doc tests; `intuence-frame`'s 496 passed and 1 ignored; xtask's 1092 passed and 2 ignored; the alpha package's 67;
+  - `cargo xtask check`: passed in 1328 s, 4091 passed and 34 ignored;
+  - `boot-test`: 20 of 20 under VT-d, in 161 s, and under AMD-Vi, in 130 s;
+  - `boot-matrix`: passed in 3683 s, with 311 boots' serial records copied and 0 not copied;
+  - `package-test`: passed in 65 s.
+- **N: 0 in every boot that reached the case, 71 in all, each with "went on" true.** There were 2 in each `boot-test` (`kernel boot` and `typed keys`) and 67 in `boot-matrix`: the 57 with a kernel verdict, and 10 that stop before one by design (the little-memory boot, 2 stack-overflow boots and 7 panic boots).
+  - Of the 57, 50 failed only the speculation controls, and the same 6 as above failed what their scenarios plant.
+  - The 65-processor kernel boot under VT-d also failed scheduler fairness, with CPU 26's workers at about 2.3 to 1. So did the little-memory boot, on the 67-processor sparse machine, with CPU 16's at about 2.2 to 1. Both were let through as oversubscribed machines (ADR-0013 Amendment 2). Neither this item nor item 327 changes what the scheduler runs.
+- **Row E2** of `THREAT_MODEL_SYSCALLS.md` now says **Host** for TF across SYSCALL, in role 16's words (the coordinating session, 2026-12-11). It becomes **Boot** only for the processors where a KVM job in CI gives N = 1. Commit `6d68f46d`'s message called it **Boot**.
+
+**Review.** AI review: none so far. No person has reviewed this change.
+
+**Performance cost (ADR-0018 V3):** none on a hot path. The new check runs only on `dispatch`'s fatal tail, where a ring-0 #DB went before, and on the resume itself. The proof runs once, at boot.
+
+**Known limits.**
+- **Only QEMU.** Under TCG the resume is never reached; under KVM it is reached only if the runner's processor raises the trap in ring 0, which is the inference this task rests on. No physical machine has run it (`CLAUDE.md` §74).
+- **The window for an NMI, a machine check or a double fault** at the same instruction was read, not changed: on those paths nothing that runs for a ring-0 CS reads through GS (item 5's answer, in item 305's entry in the list of tasks). A ring-0 #PF at `syscall_entry` would read through GS in `dispatch`'s branch for an armed #PF probe; no way for one to arise there was found, and none was tested.
+- **FRED** is not used. Where the kernel turns it on, this trap is not pending after SYSCALL (Vol. 3A §8.3.3), and this path would be dead code.
+
+### 327, first piece. A machine check with banks the kernel does not read is never resumed (TASKS item 287, finding A-20; CLAUDE.md §69)
+
+Item 327's first piece, "fail closed" (the Founder session's rulings 2 and 3 of 2026-12-11). Its plan was accepted by the coordinating session on 2026-12-11, with the answers Q1 to Q4. Built by lane A on `claude/lane-a-t327`, cut from item 305's merged head `1947184e` (item 305 with `land/batch-30` at `1b919dc2`, which holds `main` at `3e63367a`). The code is `91457c32`, with a note corrected in `e1449914`. Items 305 and 327 land together, as one pull request from this branch (the coordinating session, 2026-12-11). Not on `main`. **No person has reviewed it.**
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 327, its first piece |
+| Objective | A machine check on a processor whose IA32_MCG_CAP reports more banks than the kernel reads (32) is never resumed, since a bank the kernel does not read may hold an uncorrected error. The report says so, with the count |
+| Source ownership | `framekernel/frame/src/mca.rs`, new: `assess`, `FatalMachineCheck` and its `Display`, `MC_BANKS`, `MCG_MCIP`, and the host tests. `cpu.rs`: `machine_check`, which keeps the register reads and writes and calls `assess`; the bits it no longer reads itself left it. `lib.rs`: `pub mod mca;` |
+| Architecture contract | ADR-0011 N6: `mca.rs` forbids `unsafe`, and `machine_check` keeps its five `unsafe` sites in `cpu.rs`, a file the gate lists. ADR-0018 V1: nothing on a hot path, and `dispatch`'s instructions unchanged, by the static counts. ADR-0013: a fatal machine check stops the processor, as before |
+| Relevant specifications | Intel SDM Vol. 3B §16.3, as `cpu.rs` cites it: IA32_MCG_CAP's count (bits 7:0), IA32_MCG_STATUS's RIPV and MCIP, and IA32_MCi_STATUS's VAL, UC and PCC. These are the bits the code read before; the SDM was not read again for this piece. Why a count above 32 can come: the Chief Researcher's reading for item 327 (`docs/research/2026-12-11-loom-skip-branch-smca-hwp-status.md` §2) |
+| Required dependencies | Item 305's merged head `1947184e` |
+| Security invariants | No machine check is resumed unless every bank MCG_CAP reports was read. No bank past 31 is read, as before. A bank with an uncorrected error or a corrupt context is still fatal, and named first. RIPV and MCIP are still both required. `machine_check` still reads no CPU-local data. The report's type keeps its size, so `dispatch` keeps its instructions |
+| Performance constraints | None on any path but a machine check |
+| Required tests | Host tests of `assess`; the static counts of `dispatch`, `exception_saved` and `machine_check`, base `1947184e` against the tip; the control C327-1, in a scratch copy only, at most 4 late-ap boots (the coordinating session's Q2), which was not run (below) |
+| Actual deliverables | The code above, its host tests, and the records |
+| Acceptance | One gate turn on the tip for items 305 and 327 together: the build, the kernel's and the frame's Clippy on their target and the host, rustfmt's check, the host tests, the 31 quick gates and the product-name gate, `check`, `boot-test` under VT-d and AMD-Vi, `boot-matrix` with item 305's N from every boot that reaches its case, and `package-test` |
+
+**What it does.**
+- **The decision** (`mca::assess`, host-compiled, `#![forbid(unsafe_code)]`): from IA32_MCG_STATUS, IA32_MCG_CAP, and a function that reads bank `i`'s IA32_MCi_STATUS. It asks for each bank from 0 below the lesser of MCG_CAP's count and `MC_BANKS` (32), once and in order, and for no other.
+  - It resumes only if no bank read holds an error (VAL) that is uncorrected (UC) or left the context corrupt (PCC), the count is at most 32, and MCG_STATUS has both RIPV and MCIP.
+  - It answers with the mask of the banks holding an error, for the caller to clear.
+  - Otherwise it is fatal, and the report names the first of those three that failed, in that order. A bad bank is the error itself, so it comes before the count.
+- **The report** (`FatalMachineCheck`): IA32_MCG_STATUS, then the bad bank and its status, or the count, then "not recoverable". The new case reads "IA32_MCG_STATUS 0x…, MCG_CAP reports N banks, more than the 32 the kernel reads, not recoverable", after the unchanged marker "intuence-kernel: machine check:". The other cases print as before. The cause is an enum rather than more fields (the coordinating session's Q3), so the type stays 32 bytes, and `dispatch`, which holds one, keeps its instructions: only the value that marks a resumed machine check differs (the static counts). The commit's message and its note in `mca.rs` first said `dispatch` was not changed at all; the note was corrected in `e1449914`, on the same line.
+- **`cpu::machine_check`** keeps CPUID.MCA's check and the register reads and writes. It reads MCG_STATUS and MCG_CAP, calls `assess` with `rdmsr` for the banks, then clears the banks in the mask and MCIP, as before.
+
+**Host tests** (`mca.rs`, 8):
+- `more_banks_than_the_kernel_reads_is_never_resumed_and_none_past_31_is_read`: counts of 33, 64 and 255, every bank clean but one corrected, and RIPV and MCIP set. Each is fatal with the count's report, and banks 0 to 31 are asked for, once each.
+- `thirty_two_banks_resume_with_the_ones_holding_an_error_to_clear`.
+- `a_bad_bank_is_named_before_the_count`.
+- `an_uncorrected_error_or_a_corrupt_context_is_fatal_and_the_first_is_named`, with a bank whose UC and PCC are set without VAL, which holds no error.
+- `without_restart_ip_or_machine_check_in_progress_it_is_fatal`.
+- `no_banks_resume_with_none_read`.
+- `mcg_caps_bits_above_the_count_are_not_banks`.
+- `a_processor_without_machine_check_registers_says_so_as_before`.
+
+**The control C327-1: not run, not counted.** It could not reach its path: QEMU 11.1.3 never delivered the machine check it was asked for, so no machine-check delivery was tested, and the 8 host tests in `mca.rs` are the evidence for the decision. What was tried, in a scratch copy only (the coordinating session's Q2 (a)): QEMU 11.1.3, the release kernel of `91457c32` built in a `git archive` copy with its own target, three of the four allowed `boot-late-ap` boots (a plain machine of 9 processors), 23:14 to 23:24 UTC on 2026-12-11. Nothing of it is committed, and QEMU's source was not opened: its behaviour was learned only by running it.
+- **Plant A,** in xtask's `late_ap.rs`, after the boot's first read of the records: QEMU's monitor asked for one machine check on CPU 0, an online processor, as `mce 0 0 0x9000000000000000 0x5 0 0`. That is bank 0, IA32_MCi_STATUS with VAL and EN only (a corrected error), and IA32_MCG_STATUS with RIPV and MCIP. Then the console for 8 s. The monitor took the command and printed no error; whether QEMU then raised it is what boot C answers.
+- **Boot A,** the tip's kernel: no report, and the boot went on to its verdict.
+- **Boot B,** with plant B (`MC_BANKS = 1` in `mca.rs`): no report either, and the boot went on to its verdict.
+- **Boot C,** boot B again with plant C, which prints IA32_MCG_CAP once at boot, since the kernel prints its count nowhere: `IA32_MCG_CAP 0x100010a`: QEMU 11.1.3 advertised 10 banks, as the kernel reads them at run time. With the kernel reading 1 of 10 banks, a machine check delivered to CPU 0 would have stopped it with the `Unread` report. None came, and the boot went on.
+- **So QEMU did not deliver that corrected machine check through `machine_check`, and the control cannot reach its path: not run, not counted** (the coordinating session's Q2). It is not a pass, and boot A shows nothing either way.
+- Each plant compiled and passed Clippy before its boot: xtask's with `--all-targets` for plant A, and the frame's on its target for plants B and C, with rustfmt's check of plant C.
+
+**The static counts** (ADR-0018 V1): by `llvm-objdump` of the release kernels that the gate turn's `cargo xtask build` made, the base `1947184e` in item 305's worktree against the tip `91457c32`, with item 305's tool, as (instructions, calls, locked):
+- **`dispatch`:** (446, 23, 4) at both, 0x794 bytes at both, the same instructions in the same order. Three immediates differ, at the same offsets in both (0x44b, 0x489 and 0x6dd): the value that marks a resumed machine check in `machine_check`'s result, which `dispatch` stores and compares. It is 2 at the base and -1 at the tip, chosen by the type's layout. The instructions and their lengths are unchanged.
+- **`exception_saved`** (75, 1, 0): identical.
+- **`machine_check`:** (115, 0, 0) and 0x17c bytes at the base; (119, 0, 0) and 0x179 bytes at the tip; no calls and no locked instructions in either. It reads the same registers in the same order. The banks that hold an error are kept in a 32-bit mask in a register, where the base kept a 32-byte array on the stack, and the count is compared once more.
+
+**The gates:** one turn of the lock on this code at `91457c32`, which holds item 305 as merged, from 21:38 to 23:15 UTC on 2026-12-11, on the development Mac (QEMU 11.1.3's software processor, AC power, rustc 1.100.0), with the target removed first and the tree clean throughout. Every step passed, and item 305's entry gives each figure. For this piece:
+- the build, the kernel's and the frame's Clippy on their target and the host, and rustfmt's check ran first, and would have ended the turn on a failure;
+- `intuence-frame`'s host tests: 496 passed and 1 ignored, the 8 of `mca.rs` among them;
+- then the kernel's host and doc tests, xtask's, the alpha package's, the quick gates and the product-name gate, `check`, `boot-test` under VT-d and AMD-Vi, `boot-matrix` (311 boots) and `package-test`;
+- no boot printed the marker "intuence-kernel: machine check:". None raises a machine check on an online processor.
+
+**Review.** AI review: none so far. No person has reviewed this change.
+
+**Performance cost (ADR-0018 V3):** none on any path but a machine check. There, the decision is the same reads and compares as before, plus one compare of the count.
+
+**Known limits.**
+- **No boot raises a machine check on an online processor.** The held processors of `boot-late-ap` take theirs in their own handler (`intuence_held_machine_check`, in `smp.rs`), so no committed test runs `machine_check` in a kernel. The decision's evidence is the 8 host tests in `mca.rs` alone. C327-1 was not run: QEMU 11.1.3 advertised 10 banks but did not deliver the corrected machine check it was asked for, so no machine-check delivery was tested. The path in a kernel waits for a machine or emulator that does.
+- **No machine the project boots today reports more than 32 banks** (item 327's entry). The first that does stops at its first machine check, even a corrected one, until item 327's SMCA piece reads its banks.
+- **SMCA's banks and HWP_STATUS's bits 4 and 5** are item 327's other pieces, after the alpha.
+- **The SDM's sections were not read again** for this piece: the bits are those `machine_check` already read.

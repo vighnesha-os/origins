@@ -629,10 +629,48 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
-/// The key files are the command line's (ADR-0011 Amendment 4, T1): it writes them, mode 0600
-/// for the private key and 0644 for the public ones, never over an existing path and all or
-/// none; it reads a key file only if it is no symbolic link, a regular file and owner-only (no
-/// group or other permission bit); and
+/// The mode a file is left with when it is created asking for `asked`, as `write_new` creates
+/// one: `create_new` and `mode`, here a probe in the test's own folder, removed at once. It
+/// stands in for the process's umask, which the standard library cannot read and which narrows
+/// what `write_new` asks for. A user's umask is theirs (TASKS item 332), so the key files are
+/// held to what it leaves: do not replace this probe by a fixed 0600 or 0644, or the test fails
+/// for every user whose umask is narrower than 022.
+fn mode_left(dir: &Path, name: &str, asked: u32) -> u32 {
+    use std::os::unix::fs::OpenOptionsExt;
+    let probe = dir.join(name);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(asked)
+        .open(&probe)
+        .unwrap();
+    let left = mode(&probe);
+    fs::remove_file(&probe).unwrap();
+    left
+}
+
+/// What a private key file's mode must be under any umask: its owner can read it, and its group
+/// and others have no bit at all (TASKS item 332). A umask that left the owner no read bit
+/// would make the key unusable, and is named here.
+fn assert_private(path: &Path) {
+    let mode = mode(path);
+    assert!(
+        mode & 0o400 != 0 && mode & 0o077 == 0,
+        "{}: mode {mode:o}",
+        path.display()
+    );
+}
+
+/// What a public key file's mode must be under any umask: no one but its owner can write it.
+fn assert_public(path: &Path) {
+    let mode = mode(path);
+    assert!(mode & 0o022 == 0, "{}: mode {mode:o}", path.display());
+}
+
+/// The key files are the command line's (ADR-0011 Amendment 4, T1): it writes them, asking for
+/// mode 0600 for the private key and 0644 for the public ones, which the user's umask may narrow
+/// (TASKS item 332), never over an existing path and all or none; it reads a key file only if it
+/// is no symbolic link, a regular file and owner-only (no group or other permission bit); and
 /// what it signs with such a key verifies under the public keys it wrote. These are the file
 /// tests that `HostKey::load` and `generate_keys` had in the library before T1
 /// (`src/tests/sign.rs`), run through the binary.
@@ -643,6 +681,10 @@ fn command_line_keys() {
     use vnbf_verify::{PublicKey, TrustedKey, key_id, verify_krn_block};
 
     let dir = TempDir::new("cli-keys");
+    // What this process's umask leaves of the modes keygen asks for (TASKS item 332). Under
+    // umask 022, CI's, these are 0600 and 0644.
+    let private = mode_left(&dir.0, "umask-probe-private", 0o600);
+    let public = mode_left(&dir.0, "umask-probe-public", 0o644);
     let elf = compile(&dir, "kernel", KERNEL_LINK_FLAGS);
     let unsigned = dir.0.join("kernel.vnbf");
     fs::write(
@@ -664,9 +706,12 @@ fn command_line_keys() {
     let key = dir.0.join("fresh.key");
     assert_eq!(fs::read(&key).unwrap().len(), 104);
     assert_eq!(&fs::read(&key).unwrap()[..8], b"VNBFKEY1");
-    assert_eq!(mode(&key), 0o600);
-    assert_eq!(mode(&dir.0.join("fresh.ed25519")), 0o644);
-    assert_eq!(mode(&dir.0.join("fresh.mldsa87")), 0o644);
+    assert_eq!(mode(&key), private);
+    assert_private(&key);
+    for half in ["fresh.ed25519", "fresh.mldsa87"] {
+        assert_eq!(mode(&dir.0.join(half)), public, "{half}");
+        assert_public(&dir.0.join(half));
+    }
     let ed25519: [u8; 32] = fs::read(dir.0.join("fresh.ed25519"))
         .unwrap()
         .try_into()
@@ -723,7 +768,8 @@ fn command_line_keys() {
     }
     let test_key = dir.0.join("trusted.key");
     assert_eq!(&fs::read(&test_key).unwrap()[..8], b"VNBFTKEY");
-    assert_eq!(mode(&test_key), 0o600);
+    assert_eq!(mode(&test_key), private);
+    assert_private(&test_key);
     let (code, stdout, stderr) = sign_with(&unsigned, &test_key, &dir.0.join("test.vnbf"));
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stdout.contains(" with a TEST KEY, key ID "), "{stdout}");

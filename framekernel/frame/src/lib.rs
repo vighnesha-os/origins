@@ -49,6 +49,7 @@ pub mod hfi;
 pub mod irq;
 pub mod ivrs;
 pub mod limits;
+pub mod mca;
 pub mod memtype;
 pub mod mmio;
 pub mod nospec;

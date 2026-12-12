@@ -2311,6 +2311,44 @@ fn abi_and_entry(com1: &mut Console, bsp: CpuIndex, tsc_hz: u64) -> bool {
         "intuence-kernel: ipc: a program that single-stepped itself ended by #DB, taken on its own interrupt stack: {on_its_stack}{}",
         if right { "" } else { ": ipc failed" }
     );
+
+    // A program that sets TF and runs `syscall` next must not stop a processor (TASKS item 305).
+    // Where the processor takes the step SYSCALL leaves pending in ring 0, at the system-call
+    // entry, the kernel resumes it there and counts it: N is 1 there and 0 where none is raised,
+    // and either passes. The call then returns with the program's TF, so the program ends by
+    // its own #DB in ring 3, after the call has reported. Pinned to the boot processor, as the
+    // single-step case.
+    let entry_step = proof_programs::entry_step();
+    let steps_before = cpu::entry_steps();
+    let Some(process) = start_program_placed(
+        com1,
+        bsp,
+        "single-step into a system call",
+        Image::new(LIMITS, entry_step),
+        0,
+        Placement::Pinned,
+    ) else {
+        return false;
+    };
+    let ended = await_end(&process, tsc_hz, 5);
+    let steps = cpu::entry_steps().wrapping_sub(steps_before);
+    let went_on = ended
+        && process.reports() == [1]
+        && matches!(
+            process.ending(),
+            Some(Ending::Faulted {
+                vector: 1,
+                error: 0,
+                address: 0
+            })
+        );
+    let right = went_on && steps <= 1;
+    ok &= right;
+    let _ = writeln!(
+        com1,
+        "intuence-kernel: ipc: a program that set TF and made a system call went on: the call ran and returned, and it ended by #DB in ring 3: {went_on}; #DB at the system-call entry: {steps}{}",
+        if right { "" } else { ": ipc failed" }
+    );
     ok
 }
 

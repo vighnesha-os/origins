@@ -560,7 +560,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.documents != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -568,13 +568,25 @@ jobs:
           # It runs xtask's tests, whose document gate refuses a shallow clone, as `check` does
           # (TASKS item 317).
           fetch-depth: 0
+      # Before the coverage step, so each run's step can be paired with its processor (TASKS
+      # item 333). The processor is read only from this step's `::notice` annotation, through
+      # the job's check-run annotations, and from nothing the coverage step writes. No path: the
+      # processors job collects the boot jobs' lines only.
+      - name: Which processor is this?
+        env:
+          RUNNER_LABEL: coverage
+        run: bash .github/ci/processor-report.sh
       - name: Install the pinned Rust toolchain
         run: bash .github/ci/install-rust.sh
       # Its own limit, inside the job's, so that a run too long for the runner fails this step,
       # which `continue-on-error` keeps from failing the job, and the steps after it still run.
+      # 100 minutes while the step's real duration is measured (TASKS item 333): 16 of 31 runs
+      # from 2026-12-09 to 2026-12-11 stopped at the 50 it had, with no report. After 10 more
+      # runs it becomes 1.25 times the longest seen, rounded up to 5 minutes, and the job's limit
+      # 10 minutes more.
       - name: Measure what the host tests cover
         continue-on-error: true
-        timeout-minutes: 50
+        timeout-minutes: 100
         run: cargo --locked xtask coverage
       - name: The figures
         if: ${{ !cancelled() }}

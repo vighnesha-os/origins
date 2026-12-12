@@ -508,6 +508,28 @@ ipc_step_start:
     jmp .Lstep_exit
 ipc_step_end:
 
+    // Sets RFLAGS.TF with `popfq` and runs `syscall` next (TASKS item 305). A `popfq` that sets
+    // TF traps after the instruction that follows it, so SYSCALL runs with TF set, and the trap
+    // it leaves pending may be taken in ring 0 at the system-call entry, which the kernel must
+    // resume. The call reports 1 and returns with ring 3's RFLAGS, TF set, so the `nop` after it
+    // traps in ring 3, which ends the thread.
+    .globl ipc_entry_step_start
+    .globl ipc_entry_step_end
+ipc_entry_step_start:
+    mov edi, 1
+    mov eax, {DEBUG_REPORT}
+    pushfq
+    or dword ptr [rsp], 0x100
+    popfq
+    syscall
+    nop
+    xor edi, edi
+.Lentry_step_exit:
+    mov eax, {THREAD_EXIT}
+    syscall
+    jmp .Lentry_step_exit
+ipc_entry_step_end:
+
     .popsection
 "#,
     DATA = const DATA,
@@ -553,6 +575,8 @@ unsafe extern "C" {
     static ipc_sidt_end: u8;
     static ipc_step_start: u8;
     static ipc_step_end: u8;
+    static ipc_entry_step_start: u8;
+    static ipc_entry_step_end: u8;
 }
 
 /// The bytes between two labels of the image.
@@ -616,4 +640,13 @@ pub fn sidt() -> &'static [u8] {
 /// Sets RFLAGS.TF, so that the next instruction traps to #DB.
 pub fn step() -> &'static [u8] {
     between(&raw const ipc_step_start, &raw const ipc_step_end)
+}
+
+/// Sets RFLAGS.TF and runs `syscall` next, then the instruction after the call, which traps to #DB
+/// in ring 3 (TASKS item 305).
+pub fn entry_step() -> &'static [u8] {
+    between(
+        &raw const ipc_entry_step_start,
+        &raw const ipc_entry_step_end,
+    )
 }

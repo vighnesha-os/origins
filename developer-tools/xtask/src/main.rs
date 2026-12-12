@@ -5977,6 +5977,10 @@ fn ipc_markers(boot: String, far: String) -> Vec<String> {
         "intuence-kernel: ipc: a process without the developer calls gets NOT_SUPPORTED: true".into(),
         "intuence-kernel: ipc: sidt from ring 3 with UMIP on: refused, the process ended by vector 13".into(),
         "intuence-kernel: ipc: a program that single-stepped itself ended by #DB, taken on its own interrupt stack: true".into(),
+        // TASKS item 305: the count after it is 1 where the processor takes the step SYSCALL leaves
+        // pending at the system-call entry, and 0 where it raises none; the kernel's own check
+        // allows no more.
+        "intuence-kernel: ipc: a program that set TF and made a system call went on: the call ran and returned, and it ended by #DB in ring 3: true; #DB at the system-call entry: ".into(),
         "intuence-kernel: ipc: a fault inside a user copy comes back as a failed copy, not a dead kernel: 1 fault recovered".into(),
         "intuence-kernel: ipc: every process's memory, handles, channels and queued messages are gone: heap ".into(),
         "; threads run before their state existed: 0".into(),
