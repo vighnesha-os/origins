@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::host_checks::{self, Personal};
+use crate::leftover;
 use crate::letters::{Letters, Screen};
 use crate::options::{Group, Options, Run, USAGE};
 use crate::plant::{self, PLANTS};
@@ -248,7 +249,14 @@ impl Context<'_> {
     fn start(&mut self, at: &Unpacked, plan: &Plan, label: &str) -> Result<Seen> {
         let terminal = at.top.join(format!("terminal-{label}.txt"));
         self.note(&format!("start {label}: {}", describe_plan(plan)))?;
-        let seen = start::start(&at.folder, plan, &self.real, &self.letters, &terminal)?;
+        let seen = start::start(
+            &at.folder,
+            plan,
+            &self.real,
+            &self.letters,
+            &terminal,
+            &self.run.out,
+        )?;
         keep_record(&at.folder, &at.top, label)?;
         for trouble in &seen.trouble {
             self.note(&format!("start {label}: {trouble}"))?;
@@ -314,9 +322,16 @@ fn describe_plan(plan: &Plan) -> String {
 }
 
 fn run_groups(run: &Run, terminal: &mut dyn Write) -> Result<u8> {
+    // Before anything else: the starts that a run cut short left running, as its notes in these
+    // results say (T11).
+    let left = leftover::end_left(&run.out)?;
     std::fs::create_dir_all(&run.out)?;
     let results = run.out.join("results.txt");
     let file = std::fs::File::create(&results)?;
+    let mut out = Both { terminal, file };
+    for words in &left {
+        writeln!(out, "-- {words}")?;
+    }
     let screens = match &run.screens {
         Some(path) => Screens::parse(&std::fs::read_to_string(path)?)?,
         None => Screens::parse(&std::fs::read_to_string(screens::DOCUMENT).map_err(|e| {
@@ -335,7 +350,7 @@ fn run_groups(run: &Run, terminal: &mut dyn Write) -> Result<u8> {
             &std::fs::read_to_string(host_checks::PUBLIC_ADDRESS_SOURCE).unwrap_or_default(),
         )),
         report: Report::default(),
-        out: Both { terminal, file },
+        out,
         hash: String::new(),
         baseline: None,
     };
@@ -981,6 +996,7 @@ fn b5(cx: &mut Context<'_>, at: &Unpacked) -> Result<()> {
 fn b6(cx: &mut Context<'_>, baseline: &str) -> Result<()> {
     let (one, two) = (cx.unpacked("b6-a")?, cx.unpacked("b6-b")?);
     let plan = Plan::headless();
+    let out = cx.run.out.clone();
     let (real, letters) = (cx.real.clone(), &cx.letters);
     let (a, b) = std::thread::scope(|s| {
         let first = s.spawn(|| {
@@ -990,6 +1006,7 @@ fn b6(cx: &mut Context<'_>, baseline: &str) -> Result<()> {
                 &real,
                 letters,
                 &one.top.join("terminal-b6-a.txt"),
+                &out,
             )
         });
         let second = start::start(
@@ -998,6 +1015,7 @@ fn b6(cx: &mut Context<'_>, baseline: &str) -> Result<()> {
             &real,
             letters,
             &two.top.join("terminal-b6-b.txt"),
+            &out,
         );
         (
             first
@@ -1027,6 +1045,7 @@ fn b6(cx: &mut Context<'_>, baseline: &str) -> Result<()> {
                 &real,
                 letters,
                 &one.top.join("terminal-b6-again.txt"),
+                &out,
             )
         });
         let until = std::time::Instant::now() + Duration::from_secs(30);
@@ -1042,6 +1061,7 @@ fn b6(cx: &mut Context<'_>, baseline: &str) -> Result<()> {
             &real,
             letters,
             &one.top.join("terminal-b6-second.txt"),
+            &out,
         );
         (
             first

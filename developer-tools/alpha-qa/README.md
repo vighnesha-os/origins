@@ -67,7 +67,9 @@ on Linux. Elsewhere it compiles, says so, and exits non-zero.
   Only its width and height in points, and the main display's size, leave `osascript`. No
   window's name is read. If the screen is locked, asleep or not on the console, D7 is "not run".
 - **C4.** It signals only the process groups that it started itself. It never kills or looks
-  for a process by its name, so another QEMU on the computer is never touched.
+  for a process by its name, so another QEMU on the computer is never touched. That includes a
+  start that an earlier run left running (see [A run cut short](#a-run-cut-short)): it is ended
+  only while it can be shown to be the group that run started.
 - **C5.** A plant's anchor must stand exactly once in its file, or the plant is refused by its
   name. Plants go only into a `git archive` copy outside every worktree, from a clean tree. The
   copy's own repository, which `cargo xtask package` needs, holds nothing of the person's (see
@@ -108,6 +110,26 @@ crate's tests read the document too, and `check` runs them.
 
 `alpha-qa help` gives every option, and `alpha-qa list` every group, its tests and the plants.
 A real run belongs inside `cargo xtask exclusive`, with each step given a time limit.
+
+### A run cut short
+
+Each start runs in a process group of its own, so a run that is stopped, killed or ended by an
+error leaves its start running. A start in a window stays on its last page, with QEMU, until
+something ends it. So each start's group is noted in the results' folder, in `noted-groups`, as
+soon as it starts. The note has when the group's first process began, and QEMU's process and
+when it began, by `ps`. The note is removed once the start is done and its group is gone.
+
+The next run with the same `--out`, before anything else, ends each noted group that is still
+running and still the one that run started, and its first lines say so. A noted group is ended
+only while its first process, or its QEMU, is still in it, each known by its number and the
+second it began. A group's number goes to no other group while one process of it lives, but
+once the group is gone its number can. A group that cannot be shown to be the tool's is left
+alone, and the line says so.
+
+A start in a terminal of its own (`fullscreen`) is noted too, but its group is that of
+`script`. QEMU runs in a group that `script` makes, which this tool never signals. Ending the
+noted group ends `script`. Whether QEMU then ends with the terminal `script` made for it has
+not been checked.
 
 ## The groups
 
