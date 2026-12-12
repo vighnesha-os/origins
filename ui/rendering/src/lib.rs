@@ -106,15 +106,21 @@ impl<'a> Surface<'a> {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return None;
         }
-        let i = (y as usize) * (self.stride as usize) + (x as usize);
-        self.pixels.get(i).copied()
+        self.pixels.get(self.index(x, y)?).copied()
     }
 
     fn set(&mut self, x: i32, y: i32, px: u32) {
-        let i = (y as usize) * (self.stride as usize) + (x as usize);
-        if let Some(slot) = self.pixels.get_mut(i) {
+        if let Some(slot) = self.index(x, y).and_then(|i| self.pixels.get_mut(i)) {
             *slot = px;
         }
+    }
+
+    /// Where `(x, y)` is in the buffer: checked, as a release build checks it (TASKS item 22),
+    /// so a point no index can name is no pixel. Every point inside the surface has one.
+    fn index(&self, x: i32, y: i32) -> Option<usize> {
+        (y as usize)
+            .checked_mul(self.stride as usize)?
+            .checked_add(x as usize)
     }
 
     /// Fills the whole surface with `color`.
@@ -148,9 +154,9 @@ impl<'a> Surface<'a> {
     /// A one-pixel outline of `rect` (clipped) in `color`.
     pub fn stroke_rect(&mut self, rect: Rect, color: u32) {
         self.fill_rect(Rect::new(rect.x, rect.y, rect.w, 1), color);
-        self.fill_rect(Rect::new(rect.x, rect.y + rect.h - 1, rect.w, 1), color);
+        self.fill_rect(Rect::new(rect.x, last(rect.y, rect.h), rect.w, 1), color);
         self.fill_rect(Rect::new(rect.x, rect.y, 1, rect.h), color);
-        self.fill_rect(Rect::new(rect.x + rect.w - 1, rect.y, 1, rect.h), color);
+        self.fill_rect(Rect::new(last(rect.x, rect.w), rect.y, 1, rect.h), color);
     }
 
     /// Copies `src` (a `sw` × `sh` buffer, row-major, tightly packed) to `(dx, dy)`,
@@ -161,16 +167,31 @@ impl<'a> Surface<'a> {
         };
         for y in y0..y1 {
             for x in x0..x1 {
-                let (sx, sy) = (x - dx, y - dy);
+                // Checked, as a release build checks them (TASKS item 22). Inside the clipped
+                // rectangle neither the subtractions nor the index overflow, so no pixel of the
+                // source is skipped there.
+                let (Some(sx), Some(sy)) = (x.checked_sub(dx), y.checked_sub(dy)) else {
+                    continue;
+                };
                 if sx >= 0 && sy >= 0 && sx < sw && sy < sh {
-                    let i = (sy as usize) * (sw as usize) + (sx as usize);
-                    if let Some(&px) = src.get(i) {
+                    let i = (sy as usize)
+                        .checked_mul(sw as usize)
+                        .and_then(|row| row.checked_add(sx as usize));
+                    if let Some(&px) = i.and_then(|i| src.get(i)) {
                         self.set(x, y, px);
                     }
                 }
             }
         }
     }
+}
+
+/// The last row or column of a run of `length` from `first`: exact where it fits an `i32`, and the
+/// nearest `i32` where it does not, which lies off every surface, as the true one does (TASKS item
+/// 22: today's build wrapped there, and could draw a stray line).
+fn last(first: i32, length: i32) -> i32 {
+    let end = i64::from(first) + i64::from(length) - 1;
+    i32::try_from(end).unwrap_or(if end < 0 { i32::MIN } else { i32::MAX })
 }
 
 /// `src` over `dst` with straight alpha (Porter-Duff "over"): the result is opaque when
@@ -198,20 +219,36 @@ pub fn demo_scene(s: &mut Surface<'_>) {
     // Three overlapping opaque rectangles, two running off the edges.
     s.fill_rect(Rect::new(-10, -10, 40, 40), color::rgb(0xC0, 0x30, 0x30));
     s.fill_rect(Rect::new(20, 10, 40, 30), color::rgb(0x30, 0xC0, 0x30));
+    // The coordinates saturate, as drawing coordinates may (TASKS item 22): a surface's sides are
+    // positive, so none of these does.
     s.fill_rect(
-        Rect::new(s.width() - 20, s.height() - 20, 40, 40),
+        Rect::new(
+            s.width().saturating_sub(20),
+            s.height().saturating_sub(20),
+            40,
+            40,
+        ),
         color::rgb(0x30, 0x30, 0xC0),
     );
     // A one-pixel frame inset by two pixels.
-    s.stroke_rect(Rect::new(2, 2, s.width() - 4, s.height() - 4), color::WHITE);
+    s.stroke_rect(
+        Rect::new(
+            2,
+            2,
+            s.width().saturating_sub(4),
+            s.height().saturating_sub(4),
+        ),
+        color::WHITE,
+    );
     // A half-transparent white wash over a central band.
     s.blend_rect(
-        Rect::new(0, s.height() / 2 - 4, s.width(), 8),
+        Rect::new(0, (s.height() / 2).saturating_sub(4), s.width(), 8),
         color::argb(0x80, 0xFF, 0xFF, 0xFF),
     );
-    // A small checker sprite blitted near the top-left.
+    // A small checker sprite blitted near the top-left, numbered by a range rather than by
+    // `enumerate`, whose count a release build checks.
     let mut sprite = [0u32; 8 * 8];
-    for (i, px) in sprite.iter_mut().enumerate() {
+    for (i, px) in (0..sprite.len()).zip(sprite.iter_mut()) {
         let (x, y) = (i % 8, i / 8);
         *px = if (x + y) % 2 == 0 {
             color::rgb(0xFF, 0xD0, 0x00)

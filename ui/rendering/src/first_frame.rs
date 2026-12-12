@@ -82,15 +82,19 @@ pub const FIRST_FRAME_HEIGHT: i32 = 800;
 pub const FIRST_FRAME_CRC: u32 = 0xc1df_e321;
 
 /// Draws the frame on all of `s`.
+///
+/// Its coordinates saturate, as drawing coordinates may, because a release build checks for
+/// overflow (TASKS item 22). Each is within the surface's sides, so none does, and the pixels are
+/// those of plain arithmetic. The parts are numbered by ranges as long as their lists.
 pub fn first_frame(s: &mut Surface<'_>) {
     let (width, height) = (s.width(), s.height());
     let horizon = height / 2;
-    let sea = height - horizon;
+    let sea = height.saturating_sub(horizon);
 
     let sky = SKY.len() as i32;
-    for (colour, k) in SKY.into_iter().zip(0..) {
+    for (colour, k) in SKY.into_iter().zip(0..sky) {
         let (from, to) = (share(horizon, k, sky), share(horizon, k + 1, sky));
-        s.fill_rect(Rect::new(0, from, width, to - from), colour);
+        s.fill_rect(Rect::new(0, from, width, to.saturating_sub(from)), colour);
     }
 
     let radius = (width.min(height) / 7).max(1);
@@ -102,25 +106,26 @@ pub fn first_frame(s: &mut Surface<'_>) {
     half_disc(s, horizon, radius, |s, row| s.fill_rect(row, SUN));
 
     let bands = SEA.len() as i32;
-    for (colour, k) in SEA.into_iter().zip(0..) {
-        let from = horizon + widening(sea, k, bands);
-        let to = horizon + widening(sea, k + 1, bands);
-        s.fill_rect(Rect::new(0, from, width, to - from), colour);
+    for (colour, k) in SEA.into_iter().zip(0..bands) {
+        let from = horizon.saturating_add(widening(sea, k, bands));
+        let to = horizon.saturating_add(widening(sea, k + 1, bands));
+        s.fill_rect(Rect::new(0, from, width, to.saturating_sub(from)), colour);
     }
 
     let strips = STRIPS.len() as i32;
     let (red, green, blue) = REFLECTION;
-    for ((wide, right), k) in STRIPS.into_iter().zip(0..) {
-        let from = horizon + widening(sea, k, strips);
-        let to = horizon + widening(sea, k + 1, strips);
-        let across = share(2 * radius, wide, 100);
+    let sun = radius.saturating_mul(2);
+    for ((wide, right), k) in STRIPS.into_iter().zip(0..strips) {
+        let from = horizon.saturating_add(widening(sea, k, strips));
+        let to = horizon.saturating_add(widening(sea, k + 1, strips));
+        let across = share(sun, wide, 100);
         let alpha = STRONGEST * (strips - k) / strips;
         s.blend_rect(
             Rect::new(
-                (width - across) / 2 + share(2 * radius, right, 100),
+                (width.saturating_sub(across) / 2).saturating_add(share(sun, right, 100)),
                 from,
                 across,
-                (to - from + 1) / 2,
+                to.saturating_sub(from).saturating_add(1) / 2,
             ),
             color::argb(alpha as u8, red, green, blue),
         );
@@ -149,19 +154,29 @@ fn half_disc(
     let width = s.width();
     // In half pixels: a row's middle is an odd number of them above the horizon. So is a pixel's beside
     // the middle of a screen of even width. One of odd width has a pixel there.
-    let reach = i64::from(radius) * 2;
+    // Unsigned, as the root of a signed number can panic. The squares saturate because a release
+    // build checks for overflow (TASKS item 22): twice a positive `i32`, squared, fits a `u64`, so
+    // neither does while there are rows. `up` is less than `reach`, so neither does the difference.
+    let reach = u64::from(radius.unsigned_abs()) * 2;
     for row in 0..radius {
-        let up = i64::from(row) * 2 + 1;
-        // `up` is less than `reach`. Unsigned, as the root of a signed number can panic.
-        let across = ((reach * reach - up * up) as u64).isqrt() as i32;
+        let up = u64::from(row.unsigned_abs()) * 2 + 1;
+        let across = reach
+            .saturating_mul(reach)
+            .saturating_sub(up.saturating_mul(up))
+            .isqrt() as i32;
         let pixels = if width % 2 == 0 {
-            (across + 1) / 2 * 2
+            across.saturating_add(1) / 2 * 2
         } else {
             across / 2 * 2 + 1
         };
         draw(
             s,
-            Rect::new((width - pixels) / 2, horizon - 1 - row, pixels, 1),
+            Rect::new(
+                width.saturating_sub(pixels) / 2,
+                horizon.saturating_sub(1).saturating_sub(row),
+                pixels,
+                1,
+            ),
         );
     }
 }
