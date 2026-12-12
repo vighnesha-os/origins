@@ -586,7 +586,7 @@
     "framekernel/frame/src/dmar.rs",
     "framekernel/frame/src/domains.rs",
     "framekernel/frame/src/early.rs",
-    "framekernel/frame/src/features.rs",
+    "framekernel/features/src/lib.rs",
     "framekernel/frame/src/firmware.rs",
     "framekernel/frame/src/frames.rs",
     "framekernel/frame/src/frames/proofs.rs",

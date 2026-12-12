@@ -336,6 +336,14 @@ pub fn fpu_fit(boot: Option<FpuFormat>, own: FpuFormat, area: usize) -> FpuFit {
     }
 }
 
+// The tests' seeded generator: the framework's own file, compiled here by path as the kernel crate
+// compiles it, so there is one copy and no dependency (TASKS item 22). These tests use its generator
+// and not its byte mutators.
+#[cfg(test)]
+#[path = "../../frame/src/testing.rs"]
+#[allow(dead_code)]
+mod testing;
+
 #[cfg(test)]
 mod tests {
     use super::*;
