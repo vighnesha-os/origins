@@ -144,8 +144,9 @@ impl Group {
 }
 
 /// Sends `signal` to process group `group` with the system's `kill`. Callers give only groups
-/// this tool started.
-fn signal_group(group: u32, signal: &str) -> Result<()> {
+/// this tool started: its own starts, and a start an earlier run of it left running, once that
+/// group is shown to be the one it started (`leftover`).
+pub(crate) fn signal_group(group: u32, signal: &str) -> Result<()> {
     if group <= 1 {
         return error(format!("no signal goes to process group {group}"));
     }
@@ -172,6 +173,21 @@ pub fn alive(pid: u32) -> bool {
     pid > 1
         && run(
             Command::new("/bin/kill").arg("-0").arg(pid.to_string()),
+            Duration::from_secs(5),
+        )
+        .is_ok_and(|said| said.ok())
+}
+
+/// Whether process group `group` still has a process in it, asked with the system's `kill -0`,
+/// which sends nothing.
+#[must_use]
+pub fn group_alive(group: u32) -> bool {
+    group > 1
+        && run(
+            Command::new("/bin/kill")
+                .arg("-0")
+                .arg("--")
+                .arg(format!("-{group}")),
             Duration::from_secs(5),
         )
         .is_ok_and(|said| said.ok())
@@ -326,5 +342,7 @@ mod tests {
         assert!(signal_group(1, "TERM").is_err());
         assert!(!alive(0));
         assert!(alive(std::process::id()));
+        assert!(!group_alive(0));
+        assert!(!group_alive(1));
     }
 }

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::leftover::Note;
 use crate::letters::{Letters, Screen};
 use crate::monitor::Monitor;
 use crate::ppm::Image;
@@ -295,16 +296,18 @@ pub fn unpack(zip: &Path, top: &Path) -> Result<Unpacked> {
 
 /// Starts the package in `folder` as `plan` says, with the stand-in pointing at `real`, and
 /// watches it until it ends or is ended. What the start file writes to its terminal goes to
-/// `terminal`.
+/// `terminal`. The start's process group is noted in `out`, the results' folder, while it runs
+/// (`leftover`).
 pub fn start(
     folder: &Path,
     plan: &Plan,
     real: &Path,
     letters: &Letters,
     terminal: &Path,
+    results: &Path,
 ) -> Result<Seen> {
     let temp = system::temporary("start")?;
-    let result = watched(folder, plan, real, letters, &temp, terminal);
+    let result = watched(folder, plan, real, letters, &temp, terminal, results);
     let _ = std::fs::remove_dir_all(&temp);
     result
 }
@@ -328,6 +331,7 @@ fn watched(
     letters: &Letters,
     temp: &Path,
     terminal: &Path,
+    results: &Path,
 ) -> Result<Seen> {
     let settings = Settings {
         real: real.to_path_buf(),
@@ -390,6 +394,18 @@ fn watched(
     let wall = SystemTime::now();
     let mut started = Started::spawn(&mut command)?;
     let since = started.since;
+    // Noted at once, so that a run cut short from here on leaves a note for the next run, which
+    // ends the start if it is still running. A start that cannot be noted does not run.
+    let mut note = match Note::write(results, started.group, folder) {
+        Ok(note) => note,
+        Err(e) => {
+            let _ = started.end();
+            return Err(Error(format!(
+                "the start's process group could not be noted in {}: {e}",
+                results.display()
+            )));
+        }
+    };
     let done = Arc::new(AtomicBool::new(false));
     let holder = plan.hold.map(|hold| {
         let (group, folder, pid, done) = (
@@ -451,6 +467,12 @@ fn watched(
             seen.qemu = std::fs::read_to_string(&settings.pid)
                 .ok()
                 .and_then(|t| t.trim().parse().ok());
+            if let Some(pid) = seen.qemu
+                && let Err(e) = note.qemu(pid)
+            {
+                seen.trouble
+                    .push(format!("QEMU could not be added to the start's note: {e}"));
+            }
         }
         if monitor.is_none() && settings.socket.exists() {
             monitor = Monitor::connect(&settings.socket).ok();
@@ -543,6 +565,14 @@ fn watched(
             let _ = m.ask("quit", Duration::from_secs(2));
         }
         let _ = started.end();
+    }
+    match note.done() {
+        Ok(true) => {}
+        Ok(false) => seen.trouble.push(format!(
+            "its process group {} was still there once the start was done: it stays noted, and the next run with these results ends it",
+            started.group
+        )),
+        Err(e) => seen.trouble.push(format!("its note could not be removed: {e}")),
     }
     seen.terminal = std::fs::read_to_string(terminal)
         .unwrap_or_default()

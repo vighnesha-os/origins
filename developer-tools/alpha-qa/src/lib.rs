@@ -14,7 +14,9 @@
 //! - It writes only in the folder it is given, which must lie outside every Git worktree (C7),
 //!   and in a temporary folder of its own.
 //! - It changes no setting of the computer (C2), and it signals only the process groups it
-//!   started (C4).
+//!   started (C4): its own starts, and those an earlier run of it left running, which it notes in
+//!   the results' folder and ends at its next run only while each is still the one it started
+//!   (`leftover`).
 //! - QEMU's monitor is a Unix socket in its temporary folder, never a TCP port (H1).
 //! - It wakes, unlocks, clicks and photographs nothing of the person's screen. A window's size is
 //!   read where macOS gives it without rights, only while the screen is on (C3; `window`).
@@ -39,6 +41,8 @@ pub mod screens;
 pub mod groups;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod host_checks;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod leftover;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod monitor;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
