@@ -58,7 +58,9 @@ const PINNED_COMMIT: &str = "developer-tools/toolchain/rustc-commit-hash";
 ///   do not set gets through;
 /// - a compiler or wrapper variable makes Cargo run that program for every compilation, where
 ///   [`toolchain`] asks the `rustc` on the path for its commit;
-/// - a per-target linker variable replaces the kernel's linker and the loader's.
+/// - a per-target linker variable replaces the kernel's linker and the loader's;
+/// - the release profile's overflow-checks variable turns off what SF-31's gate holds on
+///   (TASKS item 22).
 ///
 /// Not here, each for its reason. `CARGO_BUILD_RUSTFLAGS` reaches no build that has flags for
 /// its target, and every image has. `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` does not
@@ -66,6 +68,10 @@ const PINNED_COMMIT: &str = "developer-tools/toolchain/rustc-commit-hash";
 /// the host's own. A configuration file above the checkout or in Cargo's home can do most of
 /// this too, and is not looked for: see the ledger's §12.
 const REFUSED: &[(&str, &str)] = &[
+    (
+        "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS",
+        "turns overflow checks off or on for every release build, the images among them",
+    ),
     (
         "CARGO_ENCODED_RUSTFLAGS",
         "replaces every compiler flag the repository sets, even when it is empty",

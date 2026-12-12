@@ -1,6 +1,14 @@
-//! What the images are compiled with, beyond their source: the code-generation features each target's
-//! flags name (CLAUDE.md §14; decision item 123; TASKS item 22). Part of `cargo xtask image-graph-gate`.
+//! What the images are compiled with, beyond their source: overflow checks, and the code-generation
+//! features each target's flags name (CLAUDE.md §14; decision item 123; SF-31; TASKS item 22). Part of
+//! `cargo xtask image-graph-gate`.
 //!
+//! - **Every release build has overflow checks.** The workspace's `[profile.release]` sets
+//!   `overflow-checks = true`, and nothing turns it off: no other line of `Cargo.toml` names the
+//!   setting, so no package is exempt (the Founder session's ruling, item 440); `.cargo/config.toml`
+//!   has no `[profile]` table and no flag that names it; and xtask refuses to run with
+//!   `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS` set (`toolchain::REFUSED`). Cargo applies only the
+//!   workspace's profiles, so a member's manifest cannot turn them off. The libraries the no-panic
+//!   check covers are written so that their release objects reference no overflow panic.
 //! - **The loader stays at the baseline.** `[target.x86_64-unknown-uefi]` names no target feature and
 //!   no target processor. The loader is what refuses a processor below `x86-64-v3`, so it must run on
 //!   one: boot-alpha's refused boot without BMI2 is the proof that it does.
@@ -20,6 +28,63 @@ use crate::{KERNEL_TARGET, Result, UEFI_TARGET};
 
 /// The configuration file every image's flags are in.
 const CONFIG: &str = ".cargo/config.toml";
+
+/// The workspace's manifest, whose profiles Cargo applies to every package it builds.
+const MANIFEST: &str = "Cargo.toml";
+
+/// The setting's two spellings: rustc reads a `-C` option with either.
+const OVERFLOW_NAMES: [&str; 2] = ["overflow-checks", "overflow_checks"];
+
+/// `line` without a trailing comment, trimmed. A `#` inside a quoted string is not looked for: no
+/// line this gate reads holds one.
+fn uncommented(line: &str) -> &str {
+    line.split_once('#')
+        .map_or(line, |(before, _)| before)
+        .trim()
+}
+
+/// What is wrong with how `manifest` and `config` set overflow checks for release builds.
+fn overflow_problems(manifest: &str, config: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut table = String::new();
+    let mut set = 0;
+    for line in manifest.lines().map(uncommented) {
+        if line.starts_with('[') {
+            table = line.to_string();
+            continue;
+        }
+        if !OVERFLOW_NAMES.iter().any(|name| line.contains(name)) {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .map_or((line, ""), |(key, value)| (key.trim(), value.trim()));
+        if table == "[profile.release]" && key == "overflow-checks" && value == "true" {
+            set += 1;
+        } else {
+            problems.push(format!(
+                "{MANIFEST}'s `{table}` holds `{line}`: only `[profile.release]` sets overflow checks, on, and no package turns them off (SF-31; item 440)"
+            ));
+        }
+    }
+    if set != 1 {
+        problems.push(format!(
+            "{MANIFEST}'s `[profile.release]` sets `overflow-checks = true` {set} times, not once: every release build, the kernel's and the loader's among them, has overflow checks (CLAUDE.md §14; SF-31)"
+        ));
+    }
+    for line in config.lines().map(uncommented) {
+        if line.starts_with("[profile") {
+            problems.push(format!(
+                "{CONFIG} has a `{line}` table: the release profile is set in {MANIFEST} alone"
+            ));
+        } else if OVERFLOW_NAMES.iter().any(|name| line.contains(name)) {
+            problems.push(format!(
+                "{CONFIG} names overflow checks in `{line}`: no flag sets them (SF-31)"
+            ));
+        }
+    }
+    problems
+}
 
 /// The features that give the compiler SIMD registers to use, by the start of their names: the
 /// ruling's `sse*`, `avx*`, `fma`, `f16c`, `mmx` and `amx*`, and the rest of the x86 features whose
@@ -148,19 +213,26 @@ fn feature_problems(config: &str) -> Result<Vec<String>> {
     Ok(problems)
 }
 
-/// The gate on [`CONFIG`]'s code-generation features, run by `image_inputs::graph_gate`.
+/// A file of the repository, by its path from the root.
+fn read(relative: &str) -> Result<String> {
+    let path = crate::repo_root().join(relative);
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The gate on overflow checks and [`CONFIG`]'s code-generation features, run by
+/// `image_inputs::graph_gate`.
 pub(crate) fn gate() -> Result {
-    let path = crate::repo_root().join(CONFIG);
-    let config = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let problems = feature_problems(&config)?;
+    let config = read(CONFIG)?;
+    let mut problems = overflow_problems(&read(MANIFEST)?, &config);
+    problems.extend(feature_problems(&config)?);
     if !problems.is_empty() {
         return Err(format!(
-            "{CONFIG} names code-generation features an image may not have (TASKS item 22):\n  {}",
+            "the images would not be built as CLAUDE.md §14 requires (TASKS item 22):\n  {}",
             problems.join("\n  ")
         ));
     }
     println!(
-        "xtask: build settings: the loader's flags name no target feature or processor; the kernel's name no processor and enable no SIMD feature"
+        "xtask: build settings: every release build has overflow checks, and no package is exempt; the loader's flags name no target feature or processor; the kernel's name no processor and enable no SIMD feature"
     );
     Ok(())
 }
@@ -171,8 +243,63 @@ mod tests {
 
     /// The repository's own file, as the gate reads it.
     fn repository() -> String {
-        let path = crate::repo_root().join(CONFIG);
-        std::fs::read_to_string(&path).expect("the configuration file")
+        read(CONFIG).expect("the configuration file")
+    }
+
+    /// The repository's manifest.
+    fn manifest() -> String {
+        read(MANIFEST).expect("the manifest")
+    }
+
+    #[test]
+    fn the_repositorys_profile_has_overflow_checks_and_passes() {
+        assert_eq!(
+            overflow_problems(&manifest(), &repository()),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_profile_without_the_setting_is_refused() {
+        // The control: `main`'s manifest before TASKS item 22 set nothing, and Cargo's release
+        // default is off.
+        let before = manifest().replace("overflow-checks = true\n", "");
+        let problems = overflow_problems(&before, &repository());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("0 times"), "{problems:?}");
+        let off = manifest().replace("overflow-checks = true\n", "overflow-checks = false\n");
+        assert_eq!(overflow_problems(&off, &repository()).len(), 2);
+    }
+
+    #[test]
+    fn a_package_or_a_flag_that_turns_them_off_is_refused() {
+        // No package is exempt (item 440): the libraries the no-panic check covers among them.
+        for planted in [
+            "[profile.release.package.intuence-paging]\noverflow-checks = false\n",
+            "[profile.release.package.\"*\"]\noverflow-checks = false\n",
+            "[profile.release.build-override]\noverflow-checks = false\n",
+            "[profile]\nrelease.overflow-checks = false\n",
+        ] {
+            let planted = format!("{}\n{planted}", manifest());
+            let problems = overflow_problems(&planted, &repository());
+            assert_eq!(problems.len(), 1, "{planted}: {problems:?}");
+            assert!(
+                problems[0].contains("no package turns them off"),
+                "{problems:?}"
+            );
+        }
+        for planted in [
+            "\n[profile.release]\noverflow-checks = false\n",
+            "\n[target.x86_64-unknown-none]\nrustflags = [\"-C\", \"overflow_checks=off\"]\n",
+        ] {
+            let config = format!("{}{planted}", repository());
+            let problems = overflow_problems(&manifest(), &config);
+            assert!(!problems.is_empty(), "{planted}");
+            assert!(
+                problems.iter().all(|p| p.starts_with(CONFIG)),
+                "{problems:?}"
+            );
+        }
     }
 
     #[test]

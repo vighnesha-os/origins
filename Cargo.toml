@@ -181,6 +181,10 @@ default = { level = "deny", priority = -1 }
 # One codegen unit: deterministic output (CLAUDE.md §75) and the same code shape that
 # docs/toolchain/VERIFICATION.md exercised for the §10 regressions.
 codegen-units = 1
+# CLAUDE.md §14 (decision item 123; SF-31; TASKS item 22): an integer overflow panics in every
+# release build, the kernel's and the loader's among them, rather than wrapping. A panic fails the
+# boot. `cargo xtask image-graph-gate` holds it (developer-tools/xtask/src/build_settings.rs).
+overflow-checks = true
 
 # Hashing is the hot path of tests and of developer-mode boot verification; optimize it even
 # in dev and test builds. The code uses explicit wrapping arithmetic, so release and debug
