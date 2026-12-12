@@ -204,8 +204,10 @@ impl<'a> Nfit<'a> {
         table.reader().require(ENTRIES)?;
         let nfit = Self { table };
         // Count first, so that the checks between structures run only on a table of at most
-        // MAX_STRUCTURES (the review's F1; MAX_STEPS).
-        for (i, entry) in nfit.entries().enumerate() {
+        // MAX_STRUCTURES (the review's F1; MAX_STEPS). The structures are numbered by a range no
+        // table reaches, each being at least one byte, rather than by `enumerate`, whose count a
+        // release build checks for overflow (TASKS item 22).
+        for (i, entry) in (0..usize::MAX).zip(nfit.entries()) {
             let (at, _) = entry?;
             if i >= MAX_STRUCTURES {
                 return Err(Error::new(
@@ -217,7 +219,7 @@ impl<'a> Nfit<'a> {
                 ));
             }
         }
-        for (i, entry) in nfit.entries().enumerate() {
+        for (i, entry) in (0..usize::MAX).zip(nfit.entries()) {
             let (at, entry) = entry?;
             nfit.check_references(i, at, &entry)?;
         }
@@ -241,7 +243,8 @@ impl<'a> Nfit<'a> {
 
     /// Whether some structure other than the `skip`th satisfies `matches`.
     fn any(&self, skip: usize, matches: impl Fn(&NfitEntry<'a>) -> bool) -> Result<bool, Error> {
-        for (i, entry) in self.entries().enumerate() {
+        // Numbered as `parse` numbers them (TASKS item 22).
+        for (i, entry) in (0..usize::MAX).zip(self.entries()) {
             let (_, entry) = entry?;
             if i != skip && matches(&entry) {
                 return Ok(true);

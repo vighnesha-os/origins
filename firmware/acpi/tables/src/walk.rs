@@ -212,7 +212,9 @@ impl<'a> Index<'a> {
         let mut checkpoints = [0usize; CHECKPOINTS];
         let mut used = 0usize;
         let mut at = 0usize;
-        for (i, raw) in Walk::new(run, shape).enumerate() {
+        // Numbered by a range no run of structures reaches, rather than by `enumerate`, whose count
+        // a release build checks for overflow (TASKS item 22).
+        for (i, raw) in (0..usize::MAX).zip(Walk::new(run, shape)) {
             let raw = raw?;
             if i.checked_rem(stride) == Some(0)
                 && let Some(slot) = checkpoints.get_mut(used)
