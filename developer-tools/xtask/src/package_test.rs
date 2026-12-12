@@ -37,7 +37,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use alpha_package::contents::{LOG, LOG_BEFORE, RUN_FOLDER};
-use alpha_package::launcher::{TESTED, X2APIC_SINCE};
+use alpha_package::launcher::{QUIET_MINUTES, TESTED, X2APIC_SINCE};
+use alpha_package::machine::MEMORY_MIB;
 use alpha_package::manifest;
 use framekernel::alpha_page::{
     self, Disk, Found, Others, RECORDED_PARTS, RECORDED_UNMEASURED, UNMEASURED_TEXT,
@@ -48,10 +49,10 @@ use crate::process_tree::{self, Running};
 use crate::settings::Settings;
 use crate::{
     Accel, BOOT_VERDICT, Completed, HALT_LINE, IOAPIC_FAILED, LATE_TIMER, NOT_MEASURED,
-    RTC_BASE_MARKER, Result, Scenario, alpha, check_kernel_lines, disk, first_program,
-    is_pin_limit, package_lines, read_file, serial, serial_line, slow_host_shown,
-    stack_window_lines, swap_marker, system, target_dir, turns, verdict_failed_beyond,
-    verdict_so_far,
+    RTC_BASE_MARKER, Result, STOP_BASELINE, STOP_REJECTED, Scenario, alpha, check_kernel_lines,
+    disk, first_program, is_pin_limit, package_lines, read_file, serial, serial_line,
+    slow_host_shown, stack_window_lines, swap_marker, system, target_dir, turns,
+    verdict_failed_beyond, verdict_so_far,
 };
 
 /// Where the package is unpacked: a name with what a careless script stumbles over.
@@ -99,6 +100,72 @@ const KVM_LACKS: &str = "remapped I/O APIC";
 
 /// The looks at a start's network ports there must be at least, with QEMU running.
 const LOOKS: usize = 3;
+
+/// A processor of QEMU's that lacks what the system needs: x86-64-v2, without AVX2, FMA, BMI1, BMI2 or MOVBE (QA's
+/// E3; TASKS item 338).
+const BELOW_THE_BASELINE: &str = "Nehalem";
+
+/// The start file that the package's own way to start runs on this computer: `start.cmd` on Windows, `start.sh`
+/// elsewhere ([`system::opened`]).
+const START_FILE: &str = if cfg!(windows) {
+    "start.cmd"
+} else {
+    "start.sh"
+};
+
+/// The changes that give the machine 64 MiB in place of its [`MEMORY_MIB`] (QA's E5), as the start file `name` writes
+/// the options: its line of `-m`, in that file's own form, and the size of each of the machine's two nodes.
+fn less_memory(name: &str) -> Vec<(String, String)> {
+    let line = |mib: u32| {
+        if name == "start.cmd" {
+            format!(" -m {mib}M ^\r\n")
+        } else {
+            format!("    -m {mib}M \\\n")
+        }
+    };
+    let mut less = vec![(line(MEMORY_MIB), line(64))];
+    for node in ["onuma0", "onuma1"] {
+        less.push((
+            format!("id={node},size={}M", MEMORY_MIB / 2),
+            format!("id={node},size=32M"),
+        ));
+    }
+    less
+}
+
+/// The changes that give the machine [`BELOW_THE_BASELINE`] in place of each processor that the start file `name` can
+/// give it, each line in that file's own form: QEMU's software one, and in `start.sh` also KVM's (QA's E3).
+fn below_the_baseline(name: &str) -> Vec<(String, String)> {
+    let line = |cpu: &str| {
+        if name == "start.cmd" {
+            format!(" -cpu {cpu} ^\r\n")
+        } else {
+            format!("        -cpu {cpu}\n")
+        }
+    };
+    let mut changes = vec![(line("max"), line(BELOW_THE_BASELINE))];
+    if name == "start.sh" {
+        changes.push((line("host"), line(BELOW_THE_BASELINE)));
+    }
+    changes
+}
+
+/// `text` with each of `changes` made in turn, each where the text has it once. One that the text has nowhere, or more
+/// than once, is refused: a change that misses must never start a machine as it was (TASKS item 338, after its first
+/// run on Windows).
+fn rewritten(text: &str, changes: &[(String, String)]) -> Result<String> {
+    let mut text = text.to_string();
+    for (from, to) in changes {
+        let found = text.matches(from.as_str()).count();
+        if found != 1 {
+            return Err(format!(
+                "it has {from:?} {found} times, where one was to be changed"
+            ));
+        }
+        text = text.replacen(from.as_str(), to, 1);
+    }
+    Ok(text)
+}
 
 /// How long what is left of a start may have its file open after that start was ended by force.
 const FREE_WITHIN: Duration = Duration::from_secs(10);
@@ -163,9 +230,13 @@ impl Tester<'_> {
         self.unchanged(&[LOG, LOG_BEFORE])?;
         self.refuses_a_full_screen()?;
         self.unchanged(&[LOG, LOG_BEFORE])?;
+        self.ends_with_too_little_memory()?;
+        self.unchanged(&[LOG, LOG_BEFORE])?;
+        self.ends_on_a_processor_below_the_baseline()?;
+        self.unchanged(&[LOG, LOG_BEFORE])?;
         self.refuses_a_changed_file()?;
         println!(
-            "xtask: package-test passed: the package was unpacked and started by its own start file, with QEMU {}; it finished with the kernel's result; no network port was open on this computer; its files are as they were; a second start beside the first was refused; without its test disk, its IOMMU and its second processor it asked for a report; and a changed kernel was refused twice, by the start file and by the loader",
+            "xtask: package-test passed: the package was unpacked and started by its own start file, with QEMU {}; it finished with the kernel's result; no network port was open on this computer; its files are as they were; a second start beside the first was refused; without its test disk, its IOMMU and its second processor it asked for a report; with too little memory and with a processor below the baseline it ended by itself and said why; and a changed kernel was refused twice, by the start file and by the loader, which ended the start by itself",
             first.version
         );
         // Last, and on the job's own page: a check that a start could not measure is never quietly passed
@@ -225,9 +296,21 @@ impl Tester<'_> {
         );
         let mut start = self.start(options)?;
         let mut looks = 0;
+        // How long the record went without growing, sampled once a second from the start file's word on its
+        // processor, when the record is this start's (TASKS item 338): a start without a window is ended after
+        // `QUIET_MINUTES` of that.
+        let mut grew: Option<(u64, Instant)> = None;
+        let mut quiet = Duration::ZERO;
         let ended = loop {
             if let Some(status) = start.ended()? {
                 break status;
+            }
+            if chosen(&start.words()).is_some() {
+                let size = fs::metadata(&start.record).map_or(0, |file| file.len());
+                match grew {
+                    Some((before, since)) if before == size => quiet = quiet.max(since.elapsed()),
+                    _ => grew = Some((size, Instant::now())),
+                }
             }
             let judged = start.look().and_then(|qemu| {
                 looks += usize::from(qemu);
@@ -269,6 +352,11 @@ impl Tester<'_> {
                 {
                     println!("  | {line}");
                 }
+                println!(
+                    "xtask: package-test: the record's longest time without growing, sampled once a second: {:.0} s, where a start without a window is ended after {} minutes of it (TASKS item 338)",
+                    quiet.as_secs_f64(),
+                    QUIET_MINUTES
+                );
                 Ok(finished)
             }
             Err(e) => Err(start.failed(e)),
@@ -558,20 +646,94 @@ impl Tester<'_> {
         refused.map_err(|e| start.failed(e))?;
 
         self.renumber(&whole, &kernel)?;
-        let mut start = self.start(&[])?;
-        let refused = start
-            .says("intuence-boot: kernel rejected")
-            .and_then(|()| start.stop())
-            .and_then(|_| {
-                let judged = self.judge(&start)?.and_then(|(_, verdict)| verdict);
-                if start.words().contains("Its result:") || !matches!(judged, Some(Err(_))) {
-                    return Err("a start whose kernel the loader refused counted as one".into());
-                }
-                Ok(())
-            });
-        refused.map_err(|e| start.failed(e))?;
+        // The loader hands the machine back to the firmware, which goes on: the start file ends it (TASKS item 338).
+        self.ends_early(
+            "a kernel with one byte changed and its number in the manifest",
+            &[],
+            &[STOP_REJECTED],
+            &["its loader refused the kernel\nit was given. Unpack the ZIP file again.\nIf it ends so again, please report it. START-HERE.txt says how.\n"],
+        )?;
         println!(
             "xtask: package-test: a kernel with one byte changed was refused by the start file, and by the loader once the manifest had its number"
+        );
+        Ok(())
+    }
+
+    /// A start with less memory than the system's checks need (QA's E5, at 64 MiB): it ends by itself, and says how
+    /// much it was started with (TASKS items 264 and 338).
+    fn ends_with_too_little_memory(&self) -> Result {
+        self.with_start_file(&less_memory(START_FILE), || {
+            self.ends_early(
+                "a start file that gives 64 MiB",
+                &[],
+                // Whichever stops the system: a refused check, or the memory map.
+                &package::STOPS.all(),
+                &[&format!("It was started with 64 MiB. The start file gives it {MEMORY_MIB} MiB: start it again from the start file, unchanged.\n")],
+            )
+        })
+    }
+
+    /// A start whose processor lacks what the system needs (QA's E3): it ends by itself, and names what is missing
+    /// (TASKS item 338).
+    fn ends_on_a_processor_below_the_baseline(&self) -> Result {
+        self.with_start_file(&below_the_baseline(START_FILE), || {
+            self.ends_early(
+                &format!("QEMU's processor {BELOW_THE_BASELINE}"),
+                &[],
+                &[STOP_BASELINE],
+                &["says the processor it was given lacks what "],
+            )
+        })
+    }
+
+    /// Runs `then` with the start file that this computer runs ([`START_FILE`]) changed as `changes` say, each of them
+    /// in the one place the file has it ([`rewritten`]), and the manifest with it. The file and the manifest are put
+    /// back after, whatever `then` came to.
+    fn with_start_file(
+        &self,
+        changes: &[(String, String)],
+        then: impl FnOnce() -> Result,
+    ) -> Result {
+        let path = self.folder.join(START_FILE);
+        let good = read_file(&path)?;
+        let text = String::from_utf8(good.clone()).map_err(|e| e.to_string())?;
+        let text = rewritten(&text, changes).map_err(|e| format!("{START_FILE}: {e}"))?;
+        fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.renumber(&good, text.as_bytes())?;
+        let done = then();
+        fs::write(&path, &good).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.renumber(text.as_bytes(), &good)?;
+        done
+    }
+
+    /// One start that must end by itself without a result, a few seconds after the record has one of `lines`, with
+    /// each of `rows` among its words and nothing of it left running (TASKS item 338).
+    fn ends_early(&self, what: &str, options: &[&str], lines: &[&str], rows: &[&str]) -> Result {
+        println!("xtask: package-test: starting the package: {what}");
+        let mut start = self.start(options)?;
+        let ended = start.ends().and_then(|status| {
+            let words = start.words();
+            if status.code() != Some(1) {
+                return Err(format!(
+                    "it ended with {status}, and not as a start that stopped early"
+                ));
+            }
+            if words.contains("Its result:") {
+                return Err("a start that stopped early counted as one that finished".into());
+            }
+            let log = start.log();
+            if !lines.iter().any(|line| log.contains(line)) {
+                return Err(format!("its record has none of {lines:?}"));
+            }
+            if let Some(row) = rows.iter().find(|row| !words.contains(**row)) {
+                return Err(format!("it did not say {row:?}"));
+            }
+            start.left_nothing("it ended by itself")
+        });
+        ended.map_err(|e| start.failed(e))?;
+        println!(
+            "xtask: package-test: {what}: it ended by itself in {:.1} s and said why",
+            start.began.elapsed().as_secs_f64()
         );
         Ok(())
     }
@@ -1395,6 +1557,7 @@ mod tests {
             too_little: "m".into(),
             unmeasured: "u".into(),
             unmeasured_text: vec!["w".into()],
+            stops: crate::package::STOPS,
         };
         let files = alpha_package::launcher::write(&texts);
         let script = files.iter().find(|f| f.name == "start.sh").unwrap();
@@ -1404,7 +1567,9 @@ mod tests {
             "say \"Processor: this computer's own, through KVM.\"",
             "say \"Processor: QEMU's software processor, ",
             "say \"\" \"N started, checked itself and finished. Its result:\" \"  ${result:-$verdict}\"",
-            "\"\" \"Stopped.\"",
+            // Ctrl+C: "Stopped." first, through the rows of a start that had not finished (TASKS item 338).
+            "unfinished \"Stopped.\"",
+            "if [ \"$1\" = \"It ended before N had finished.\" ]; then say \"\"; else say \"\" \"$1\"; fi",
             "\"It is already running from this folder, ",
             SLOW.trim(),
             &format!("    stop \"{}\"\n", NOT_BOTH.trim()),
@@ -1414,6 +1579,40 @@ mod tests {
         let windows = files.iter().find(|f| f.name == "start.cmd").unwrap();
         let windows = String::from_utf8_lossy(&windows.bytes);
         assert!(windows.contains(&format!("\r\necho {}\r\n", NOT_HERE.trim())));
+    }
+
+    /// TASKS item 338, after the pull request's first run on Windows: each change that package-test makes to a start
+    /// file is in both start files, as the package fills them, in one place each, so that a start on Windows gets the
+    /// 64 MiB and the processor below the baseline as a start elsewhere does. The control: a change that is nowhere, or
+    /// twice, is refused.
+    #[test]
+    fn each_change_to_a_start_file_is_in_one_place_of_either() {
+        let files = alpha_package::launcher::write(&crate::package::texts());
+        for name in ["start.sh", "start.cmd"] {
+            let file = files.iter().find(|file| file.name == name).expect(name);
+            let text = String::from_utf8(file.bytes.clone()).expect("UTF-8");
+            for changes in [less_memory(name), below_the_baseline(name)] {
+                let changed = rewritten(&text, &changes).unwrap_or_else(|e| panic!("{name}: {e}"));
+                for (from, to) in &changes {
+                    assert!(
+                        !changed.contains(from.as_str()) && changed.contains(to.as_str()),
+                        "{name}: {from:?}"
+                    );
+                }
+            }
+            // The memory's row reads the start file's own line that begins with -m, which then says 64.
+            let memory = rewritten(&text, &less_memory(name)).expect("the memory");
+            let lines = memory
+                .lines()
+                .filter(|line| line.trim_start().starts_with("-m 64M "));
+            assert_eq!(lines.count(), 1, "{name}");
+        }
+        assert_eq!(
+            rewritten("a b", &[("a".into(), "c".into())]).expect("one"),
+            "c b"
+        );
+        assert!(rewritten("a b", &[("x".into(), "c".into())]).is_err());
+        assert!(rewritten("a a", &[("a".into(), "c".into())]).is_err());
     }
 
     /// A late timer must be told of where the result is a good one, and must not be under any other: not where it asks
@@ -2190,6 +2389,7 @@ mod tests {
             too_little: framekernel::bootproof::TOO_LITTLE_MEMORY.into(),
             unmeasured: "u".into(),
             unmeasured_text: vec!["w".into()],
+            stops: crate::package::STOPS,
         };
         for name in ["start.sh", "start.cmd"] {
             let files = alpha_package::launcher::write(&texts);

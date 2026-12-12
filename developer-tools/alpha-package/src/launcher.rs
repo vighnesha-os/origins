@@ -24,6 +24,19 @@ const QEMU_FOLDERS: &str = "/opt/homebrew/bin /usr/local/bin /opt/local/bin";
 /// 2026-12-03 on the package's formats.)
 pub const X2APIC_SINCE: u32 = 9;
 
+/// How many seconds a start without a window goes on after a line after which neither the system nor its loader goes
+/// on, so that what they write right after it is in the record too (TASKS item 338).
+pub const SETTLE_SECONDS: u32 = 3;
+
+/// How long a start's record may stay the same before the start is stuck, in whole minutes: START-HERE.txt's "no new
+/// dot has come for 2 minutes", which a start without a window ends by itself (TASKS item 338). The start files and
+/// START-HERE.txt take it from here.
+pub const QUIET_MINUTES: u32 = 2;
+
+/// How many characters of what the record says of a stop the start files print, on one row: a fault's words, then
+/// its place, cut with "..." (TASKS item 338, the Founder session's condition 4).
+pub const FAULT_WIDTH: usize = 76;
+
 /// The same on Windows: the folder of the installer that QEMU's download page leads to, which puts
 /// nothing in the `PATH`.
 const WINDOWS_QEMU_FOLDER: &str = r"%ProgramFiles%\qemu";
@@ -58,6 +71,45 @@ pub const PROCESSOR_NEEDS: [(&str, &str); 21] = [
     ("MOVBE", "movbe"),
     ("XSAVE", "xsave"),
 ];
+
+/// The lines of the record after which neither the system nor its loader goes on (TASKS item 338). A start without a
+/// window ends a few seconds after one of them, and the start files say why, with rows for each. Each is part of a
+/// line, as `grep -F` and `findstr /l` find it, and none has a quotation mark or a per cent sign.
+#[derive(Clone, Copy, Debug)]
+pub struct Stops {
+    /// A check failed that the system cannot go on without (ADR-0013). The names of the checks follow it, after ": ",
+    /// and " failed; " follows them.
+    pub refused: &'static str,
+    /// How the line ends in which the processor lacks what the system needs, which it names after "missing:".
+    pub baseline: &'static str,
+    /// A fault in the system's own code: Rust's place follows it, and its words are on the next line.
+    pub panic: &'static str,
+    /// The last line of the system's report of an exception, which has only registers.
+    pub exception: &'static str,
+    /// How the line of that report begins that names the exception.
+    pub exception_named: &'static str,
+    /// The memory map, or the start-up information, that the loader handed the system, which it could not use.
+    pub unusable: &'static [&'static str],
+    /// The loader refused the kernel.
+    pub rejected: &'static str,
+    /// A fault in the loader's own code, written as the system's is.
+    pub loader_panic: &'static str,
+    /// How the system's own lines begin.
+    pub kernel_prefix: &'static str,
+    /// How the loader's own lines begin.
+    pub loader_prefix: &'static str,
+}
+
+impl Stops {
+    /// Every line, in the order the start files look for them.
+    #[must_use]
+    pub fn all(&self) -> Vec<&'static str> {
+        let mut all = vec![self.refused, self.baseline, self.panic, self.exception];
+        all.extend_from_slice(self.unusable);
+        all.extend([self.rejected, self.loader_panic]);
+        all
+    }
+}
 
 /// What the system calls itself, says of itself and prints, for the scripts and the text.
 #[derive(Clone, Debug)]
@@ -94,6 +146,8 @@ pub struct Texts {
     pub unmeasured: String,
     /// What is said under them, a row each.
     pub unmeasured_text: Vec<String>,
+    /// The lines after which neither the system nor its loader goes on (TASKS item 338).
+    pub stops: Stops,
 }
 
 /// The package's files for the person: what to read, and what to start.
@@ -122,10 +176,6 @@ fn fill(template: &str, texts: &Texts) -> String {
     let flags = PROCESSOR_NEEDS.map(|(_, linux)| linux).join(" ");
     let limits: String = texts.limits.iter().map(|limit| item(limit)).collect();
     let processor = |which| shell(&machine::processor(which), "        ");
-    let heading = format!(
-        "{} {}: a development snapshot, not for publication",
-        texts.name, texts.version
-    );
     // The rows under the checks that could not be measured, behind the margin of a row under a check's name.
     let unmeasured_rows: String = texts
         .unmeasured_text
@@ -138,7 +188,6 @@ fn fill(template: &str, texts: &Texts) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let values = [
-        ("@RULE@", "=".repeat(heading.len())),
         ("@NAME@", texts.name.clone()),
         ("@VERSION@", texts.version.clone()),
         ("@LIMITS@", limits.trim_end().into()),
@@ -167,6 +216,32 @@ fn fill(template: &str, texts: &Texts) -> String {
         ("@UNMEASURED_SAY@", unmeasured_say),
         ("@CMD_UNMEASURED@", batch_echo(&unmeasured_rows)),
         ("@UNMEASURED_LENGTH@", texts.unmeasured.len().to_string()),
+        ("@STOP_LINES@", grep_words(&texts.stops.all())),
+        ("@CMD_STOP_LINES@", findstr_words(&texts.stops.all())),
+        ("@UNUSABLE@", words(texts.stops.unusable)),
+        ("@CMD_UNUSABLE@", findstr_words(texts.stops.unusable)),
+        ("@REFUSED@", texts.stops.refused.into()),
+        ("@BASELINE@", texts.stops.baseline.into()),
+        ("@PANIC@", texts.stops.panic.into()),
+        ("@EXCEPTION@", texts.stops.exception.into()),
+        ("@EXCEPTION_NAMED@", texts.stops.exception_named.into()),
+        ("@REJECTED@", texts.stops.rejected.into()),
+        ("@LOADER_PANIC@", texts.stops.loader_panic.into()),
+        ("@KERNEL_PREFIX@", texts.stops.kernel_prefix.into()),
+        (
+            "@KERNEL_PREFIX_LENGTH@",
+            texts.stops.kernel_prefix.len().to_string(),
+        ),
+        ("@LOADER_PREFIX@", texts.stops.loader_prefix.into()),
+        (
+            "@LOADER_PREFIX_LENGTH@",
+            texts.stops.loader_prefix.len().to_string(),
+        ),
+        ("@SETTLE@", SETTLE_SECONDS.to_string()),
+        ("@QUIET@", (QUIET_MINUTES * 60).to_string()),
+        ("@QUIET_WORDS@", quiet_words()),
+        ("@FAULT_WIDTH@", FAULT_WIDTH.to_string()),
+        ("@FAULT_CUT@", (FAULT_WIDTH - 3).to_string()),
         ("@KVM@", processor(Processor::Kvm)),
         ("@SOFTWARE@", processor(Processor::Software)),
         (
@@ -193,11 +268,55 @@ fn fill(template: &str, texts: &Texts) -> String {
         ("@PARTS_LENGTH@", texts.parts.len().to_string()),
         ("@VERDICT_LENGTH@", texts.verdict.len().to_string()),
     ];
-    values
+    let filled = values
         .iter()
         .fold(template.into(), |text: String, (name, value)| {
             text.replace(name, value)
-        })
+        });
+    // The rule under the heading is as long as the heading's longest line, in characters, so that it follows the name
+    // and the version, whatever their length.
+    match filled.split_once("@RULE@") {
+        Some((heading, rest)) => {
+            let width = heading.lines().map(|line| line.chars().count()).max();
+            format!("{heading}{}{rest}", "=".repeat(width.unwrap_or(0)))
+        }
+        None => filled,
+    }
+}
+
+/// [`QUIET_MINUTES`] in words.
+fn quiet_words() -> String {
+    match QUIET_MINUTES {
+        1 => "1 minute".into(),
+        minutes => format!("{minutes} minutes"),
+    }
+}
+
+/// `lines` as words of a POSIX shell, a space between each.
+fn words(lines: &[&str]) -> String {
+    lines
+        .iter()
+        .map(|line| quoted(line))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `lines` as the patterns of one `grep -F`.
+fn grep_words(lines: &[&str]) -> String {
+    lines
+        .iter()
+        .map(|line| format!("-e {}", quoted(line)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `lines` as the strings of one `findstr /l`, which finds a line that has any of them.
+fn findstr_words(lines: &[&str]) -> String {
+    lines
+        .iter()
+        .map(|line| format!("/c:\"{line}\""))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// One point of a list, at most 78 columns wide.
@@ -328,6 +447,27 @@ fn batch_echo(text: &str) -> String {
     lines.join("\n")
 }
 
+/// The lines that the tests give the start files: the kernel's and its loader's own words (TASKS item 338).
+#[cfg(test)]
+pub(crate) const EXAMPLE_STOPS: Stops = Stops {
+    refused: "intuence-kernel: boot refused",
+    baseline: ": CPU baseline failed",
+    panic: "intuence-kernel: panic:",
+    exception: "intuence-kernel: rsp ",
+    exception_named: "intuence-kernel: exception ",
+    unusable: &[
+        "intuence-kernel: the memory map needs more page tables than can be counted",
+        "intuence-kernel: no usable region can hold",
+        "intuence-kernel: frame allocator: TooManyReserved",
+        "intuence-kernel: frame allocator: BitmapTooSmall",
+        "intuence-kernel: invalid boot info",
+    ],
+    rejected: "intuence-boot: kernel rejected",
+    loader_panic: "intuence-boot: panic:",
+    kernel_prefix: "intuence-kernel: ",
+    loader_prefix: "intuence-boot: ",
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +488,7 @@ mod tests {
             too_little: "kernel: too little memory: ".into(),
             unmeasured: "kernel: not measured: ".into(),
             unmeasured_text: vec!["It was not measured.".into(), "Try it's 100% again.".into()],
+            stops: EXAMPLE_STOPS,
         }
     }
 
@@ -373,8 +514,15 @@ mod tests {
     #[test]
     fn the_text_to_read_first_is_narrow_and_has_each_limit() {
         let text = text("START-HERE.txt");
-        let wide = text.lines().find(|line| line.len() > 80);
+        let wide = text.lines().find(|line| line.chars().count() > 80);
         assert_eq!(wide, None);
+        // The heading: the name and the version on a line of their own, and a rule as long as the longer of its two
+        // lines (TASKS item 338).
+        let heading = format!(
+            "The System 1.2.3, build 0\nA development snapshot, not for publication\n{}\n\n",
+            "=".repeat(43)
+        );
+        assert!(text.starts_with(&heading), "{text}");
         assert!(text.contains("\n  * Never use it.\n  * Do not.\n\n"));
     }
 
@@ -632,10 +780,14 @@ goto stopped
             If it happens again, please keep intuence-log.txt and report it. START-HERE.txt says how.";
         let windows = text("start.cmd").replace("\r\n", "\n");
         let order = [
-            "\n:early\n\"%system%\\findstr.exe\" /l /c:\": the timer is wrong\" intuence-log.txt >nul 2>nul && goto refused_timer\n",
-            // Too little memory's branch (TASKS item 264) comes next, then the start that ended early.
-            "\"%system%\\findstr.exe\" /b /l /c:\"kernel: too little memory: \" intuence-log.txt >nul 2>nul && goto too_little\necho(\necho It ended before The System had finished.\necho Did it end by itself",
-            "\n:refused_timer\necho(\n",
+            // After Ctrl+C, "Stopped." first (TASKS item 338), then the timer's line.
+            "\n:early\n",
+            "\nif defined interrupted set \"status=130\"\nif defined interrupted echo(\nif defined interrupted echo Stopped.\n\"%system%\\findstr.exe\" /l /c:\": the timer is wrong\" intuence-log.txt >nul 2>nul && goto refused_timer\n",
+            // Too little memory's branch (TASKS item 264) comes next, then the other stop lines' (TASKS item 338), then
+            // the start that ended early.
+            "\"%system%\\findstr.exe\" /b /l /c:\"kernel: too little memory: \" intuence-log.txt >nul 2>nul && goto too_little\n",
+            "\nif defined interrupted goto stopped_early\necho(\necho It ended before The System had finished.\necho Did it end by itself",
+            "\n:refused_timer\nif not defined interrupted echo(\n",
         ];
         let mut rest = windows.as_str();
         for part in order {
@@ -647,7 +799,7 @@ goto stopped
         let said = rows.replace('"', "\\\"");
         let said: Vec<&str> = said.lines().collect();
         let order = [
-            "unfinished() {\n    if recorded ': the timer is wrong'; then\n",
+            "unfinished() {\n    ended=\"It ended before The System had finished.\"\n    if recorded ': the timer is wrong'; then\n",
             &format!(
                 "        say \"{}\" \\\n            \"{}\" \\\n            \"{}\" \\\n            \"{}\"\n        return\n    fi\n",
                 said[0].replace("It ended before The System had finished.", "$ended"),
@@ -669,12 +821,16 @@ goto stopped
     fn too_little_memory_has_rows_of_its_own_in_both_files() {
         let windows = text("start.cmd").replace("\r\n", "\n");
         let order = [
-            "&& goto refused_timer\n\"%system%\\findstr.exe\" /b /l /c:\"kernel: too little memory: \" intuence-log.txt >nul 2>nul && goto too_little\necho(\necho It ended before The System had finished.\necho Did it end by itself",
+            "&& goto refused_timer\n\"%system%\\findstr.exe\" /b /l /c:\"kernel: too little memory: \" intuence-log.txt >nul 2>nul && goto too_little\n",
+            "\nif defined interrupted goto stopped_early\necho(\necho It ended before The System had finished.\necho Did it end by itself",
             "\n:too_little\n",
             "/c:\"kernel: too little memory: \" intuence-log.txt^\"') do if not defined short set \"short=%%r\"\nset \"short=%short:~27%\"\n",
             "set \"need=%short:*they need =%\"\n",
-            "/c:\" -m \" \"%~f0\"^\"') do if not defined given set \"given=%%m\"\nif defined given set \"given=%given:M=%\"\necho(\n",
-            "echo It ended before The System had finished. Its record, intuence-log.txt,\necho says it had too little memory: %free% MiB free as its checks began, where they need %need% MiB.\nif not \"%given%\"==\"512\" echo It was started with %given% MiB. The start file gives it 512 MiB: start it again from the start file, unchanged.\nif \"%window%\"==\"yes\" set \"status=0\"\nexit /b\n",
+            "if not defined interrupted echo(\necho It ended before The System had finished. Its record, intuence-log.txt,\necho says it had too little memory: %free% MiB free as its checks began, where they need %need% MiB.\ncall :given_row\nif \"%window%\"==\"yes\" set \"status=0\"\nexit /b\n",
+            // The memory that the file gives the machine, where that is not the package's: a section of its own, which
+            // the rows of TASKS item 338 share.
+            "\n:given_row\n",
+            "/c:\" -m \" \"%~f0\"^\"') do if not defined given set \"given=%%m\"\nif defined given set \"given=%given:M=%\"\nif not \"%given%\"==\"512\" echo It was started with %given% MiB. The start file gives it 512 MiB: start it again from the start file, unchanged.\nexit /b\n",
         ];
         let mut rest = windows.as_str();
         for part in order {
@@ -689,10 +845,11 @@ goto stopped
         let script = text("start.sh");
         let order = [
             "    [ \"$argument\" != -m ] || next=yes\n",
-            "unfinished() {\n    if recorded ': the timer is wrong'; then\n",
+            "given_row() {\n    [ \"$given\" = 512 ] ||\n        say \"It was started with $given MiB. The start file gives it 512 MiB: start it again from the start file, unchanged.\"\n}\n",
+            "unfinished() {\n",
             "    if recorded 'kernel: too little memory: '; then\n",
             "s/^kernel: too little memory: \\([0-9]*\\) MiB free as the checks began, and they need \\([0-9]*\\) MiB.*$/\\1 \\2/p' intuence-log.txt | head -n 1)\n",
-            "        say \"$ended Its record, intuence-log.txt,\" \\\n            \"says it had too little memory: ${short% *} MiB free as its checks began, where they need ${short#* } MiB.\"\n        [ \"$given\" = 512 ] ||\n            say \"It was started with $given MiB. The start file gives it 512 MiB: start it again from the start file, unchanged.\"\n        return\n    fi\n    say \"\" \"$1\" \\\n",
+            "        say \"$ended Its record, intuence-log.txt,\" \\\n            \"says it had too little memory: ${short% *} MiB free as its checks began, where they need ${short#* } MiB.\"\n        given_row\n        return\n    fi\n",
         ];
         let mut rest = script.as_str();
         for part in order {
@@ -715,5 +872,61 @@ goto stopped
         assert_eq!(quoted("a$(b)"), "'a$(b)'");
         assert_eq!(quoted("it's"), r"'it'\''s'");
         assert_eq!(quoted(""), "''");
+    }
+
+    /// TASKS item 338: both start files end a start without a window a few seconds after any of the stop lines, or
+    /// after the record has stayed the same for the bound, and cut what the record says of a stop to
+    /// [`FAULT_WIDTH`] characters with "...". `start.cmd` is held to its text alone: it has never been run on Windows.
+    #[test]
+    fn both_start_files_end_a_start_without_a_window_on_the_stop_lines() {
+        let script = text("start.sh");
+        let batch = text("start.cmd").replace("\r\n", "\n");
+        let all = EXAMPLE_STOPS.all();
+        assert_eq!(all.len(), 11);
+        let grep: Vec<String> = all.iter().map(|line| format!("-e '{line}'")).collect();
+        assert!(
+            script.contains(&format!(
+                "stopped() {{ LC_ALL=C grep -q -F {} intuence-log.txt",
+                grep.join(" ")
+            )),
+            "{script}"
+        );
+        let findstr: Vec<String> = all.iter().map(|line| format!("/c:\"{line}\"")).collect();
+        assert!(
+            batch.contains(&format!("\"%system%\\findstr.exe\" /l {} intuence-log.txt >nul 2>nul && set /a since+=1 >nul\n", findstr.join(" "))),
+            "{batch}"
+        );
+        for (file, words) in [
+            (
+                &script,
+                ["[ $since -le 3 ]", "[ $quiet -lt 120 ]", "-v width=76 "],
+            ),
+            (
+                &batch,
+                [
+                    "if %since% gtr 3 goto asked",
+                    "if %quiet% geq 120 ",
+                    "!said:~76!",
+                ],
+            ),
+        ] {
+            for word in words {
+                assert!(file.contains(word), "{word}");
+            }
+        }
+        // The cut: 73 characters and "...", which is 76.
+        assert!(script.contains("substr(line, 1, width - 3) \"...\""));
+        assert_eq!(batch.matches("set \"said=!said:~0,73!...\"").count(), 2);
+        // Both say the bound in words where START-HERE.txt does.
+        for name in ["start.sh", "start.cmd", "START-HERE.txt"] {
+            assert!(text(name).contains("for 2 minutes"), "{name}");
+        }
+        // Only the start without a window is ended: the loop is in no other branch of start.sh.
+        assert_eq!(
+            script
+                .matches("while [ -z \"$stopping\" ] && kill -0 $machine")
+                .count(),
+            1
+        );
     }
 }

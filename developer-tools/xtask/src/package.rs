@@ -16,16 +16,17 @@ use std::path::{Path, PathBuf};
 
 use alpha_package::contents::{self, Parts, RUN_FOLDER};
 use alpha_package::download::{self, Published};
-use alpha_package::launcher::Texts;
+use alpha_package::launcher::{Stops, Texts};
 use alpha_package::manifest::{self, Identity};
 use alpha_package::notices::{NOTICES, Notice};
 use alpha_package::zip::Entry;
 
 use crate::settings::Settings;
 use crate::{
-    BOOT_VERDICT, HALT_LINE, LATE_TIMER, Loader, Result, TEST_KEY_TRUSTED, TIMER_WRONG, alpha,
-    disk, documents, lay_out_boot_partition, read_file, repo_root, sign_kernel, system, target_dir,
-    test_keys, toolchain, write_atomically,
+    BOOT_VERDICT, EXCEPTION_NAMED, HALT_LINE, LATE_TIMER, LOADER_PREFIX, Loader, Result,
+    STOP_BASELINE, STOP_EXCEPTION, STOP_LOADER_PANIC, STOP_PANIC, STOP_REFUSED, STOP_REJECTED,
+    STOP_UNUSABLE, TEST_KEY_TRUSTED, TIMER_WRONG, alpha, disk, documents, lay_out_boot_partition,
+    read_file, repo_root, sign_kernel, system, target_dir, test_keys, toolchain, write_atomically,
 };
 
 /// The name of the system in the package's file name and manifest.
@@ -123,8 +124,23 @@ pub(crate) fn texts() -> Texts {
             .lines()
             .map(String::from)
             .collect(),
+        stops: STOPS,
     }
 }
+
+/// The lines after which the alpha's kernel or its loader never goes on, as every boot fails on them (TASKS item 338).
+pub(crate) const STOPS: Stops = Stops {
+    refused: STOP_REFUSED,
+    baseline: STOP_BASELINE,
+    panic: STOP_PANIC,
+    exception: STOP_EXCEPTION,
+    exception_named: EXCEPTION_NAMED,
+    unusable: &STOP_UNUSABLE,
+    rejected: STOP_REJECTED,
+    loader_panic: STOP_LOADER_PANIC,
+    kernel_prefix: framekernel::report::PREFIX,
+    loader_prefix: LOADER_PREFIX,
+};
 
 /// Builds the package of the commit that is checked out, and prints its SHA-256 last.
 pub(crate) fn build() -> Result<Package> {
@@ -359,6 +375,244 @@ mod tests {
                 ..*notice
             };
             assert!(check_notice(&other, sysroot).is_err());
+        }
+    }
+
+    /// The text of the repository's file `path`.
+    fn source(path: &str) -> String {
+        fs::read_to_string(crate::repo_root().join(path)).expect(path)
+    }
+
+    /// `pieces` as one line is written: `{PREFIX}` is the kernel's prefix, and every other placeholder is left out.
+    fn written(pieces: &[&str]) -> String {
+        let mut line = String::new();
+        for piece in pieces {
+            let mut rest = piece.replace("{PREFIX}", framekernel::report::PREFIX);
+            while let Some(open) = rest.find('{') {
+                let close = rest[open..].find('}').expect("a closed placeholder") + open;
+                rest.replace_range(open..=close, "");
+            }
+            line.push_str(&rest);
+        }
+        line
+    }
+
+    /// TASKS item 338: each line that the start files look for is in the line that the kernel or its loader writes.
+    /// Each piece of that line is in the file that writes it, as it is written there, so a change of words in the
+    /// kernel or the loader fails here, and not at a tester's start. The frame allocator's two lines are held by
+    /// [`every_refusal_of_the_frame_allocator_is_a_stop_line`].
+    #[test]
+    fn the_stop_lines_are_the_ones_written() {
+        let written_in: [(&str, &str, &[&str]); 11] = [
+            (
+                STOP_REFUSED,
+                "framekernel/src/bootproof.rs",
+                &["{PREFIX}boot refused: "],
+            ),
+            (
+                STOP_BASELINE,
+                "framekernel/src/kernel.rs",
+                &["\": CPU baseline failed\""],
+            ),
+            (
+                STOP_PANIC,
+                "framekernel/src/report.rs",
+                &["\"intuence-kernel: panic: \""],
+            ),
+            (
+                STOP_EXCEPTION,
+                "framekernel/src/console.rs",
+                &["\"intuence-kernel: rsp {} rflags"],
+            ),
+            (
+                EXCEPTION_NAMED,
+                "framekernel/src/console.rs",
+                &["\"intuence-kernel: exception {} ({}) at rip"],
+            ),
+            (
+                STOP_UNUSABLE[0],
+                "framekernel/frame/src/early.rs",
+                &["\"intuence-kernel: the memory map needs more page tables than can be counted\""],
+            ),
+            (
+                STOP_UNUSABLE[1],
+                "framekernel/frame/src/early.rs",
+                &["\"intuence-kernel: no usable region can hold the {pages}-page"],
+            ),
+            (
+                STOP_UNUSABLE[4],
+                "framekernel/src/report.rs",
+                &["\"intuence-kernel: invalid boot info: \""],
+            ),
+            (
+                STOP_REJECTED,
+                "boot/uefi/src/main.rs",
+                &[
+                    "\"intuence-boot: {args}\"",
+                    "format_args!(\"kernel rejected: {e}\")",
+                ],
+            ),
+            (
+                STOP_LOADER_PANIC,
+                "boot/uefi/src/main.rs",
+                &["intuence-boot: panic: {info}\""],
+            ),
+            (
+                LOADER_PREFIX,
+                "boot/uefi/src/main.rs",
+                &["\"intuence-boot: {args}\""],
+            ),
+        ];
+        for (stop, path, pieces) in written_in {
+            let text = source(path);
+            for piece in pieces {
+                assert!(text.contains(piece), "{path} does not have {piece}");
+            }
+            let trimmed: Vec<&str> = pieces
+                .iter()
+                .map(|piece| {
+                    piece
+                        .trim_start_matches("format_args!(")
+                        .trim_end_matches(')')
+                        .trim_matches('"')
+                })
+                .collect();
+            let line = written(&trimmed);
+            assert!(
+                line.contains(stop),
+                "{path} writes {line:?}, which does not have {stop:?}"
+            );
+        }
+        // The kernel's own constants, where it has them.
+        assert!(framekernel::report::PANIC.starts_with(STOP_PANIC));
+        assert!(framekernel::report::INVALID_BOOT_INFO.starts_with(STOP_UNUSABLE[4]));
+        assert!(source("framekernel/src/report.rs").contains("\"{PANIC}{info}\""));
+        assert!(source("framekernel/src/report.rs").contains("\"{INVALID_BOOT_INFO}{err:?}\""));
+    }
+
+    /// TASKS item 338, the Founder session's condition: the frame allocator's two refusals are the stop lines, and its
+    /// constructor returns no other. A new error of the allocator does not build here until it is placed below, and
+    /// one that the constructor returns fails here until it has a stop line.
+    #[test]
+    fn every_refusal_of_the_frame_allocator_is_a_stop_line() {
+        use crate::{FRAMES_BITMAP_TOO_SMALL, FRAMES_TOO_MANY_RESERVED};
+        use framekernel::frames::FrameError;
+        let stop = |error: FrameError| match error {
+            FrameError::TooManyReserved => Some(FRAMES_TOO_MANY_RESERVED),
+            FrameError::BitmapTooSmall { .. } => Some(FRAMES_BITMAP_TOO_SMALL),
+            FrameError::Misaligned(_)
+            | FrameError::OutOfRange(_)
+            | FrameError::DoubleFree(_)
+            | FrameError::EmptyRun
+            | FrameError::NotAllocatable(_) => None,
+        };
+        let early = source("framekernel/frame/src/early.rs");
+        let prefix = "\"intuence-kernel: frame allocator: {e:?}\"";
+        assert_eq!(early.matches(prefix).count(), 1, "early.rs: {prefix}");
+        for error in [
+            FrameError::TooManyReserved,
+            FrameError::BitmapTooSmall {
+                needed: 2,
+                provided: 1,
+            },
+        ] {
+            let line = format!("intuence-kernel: frame allocator: {error:?}");
+            let stop = stop(error).expect("a stop line");
+            assert!(line.starts_with(stop), "{line}");
+            assert!(STOP_UNUSABLE.contains(&stop));
+        }
+        // The constructor's own errors, by their names in its body.
+        let frames = source("framekernel/frame/src/frames.rs");
+        let body = frames
+            .split("    pub fn new(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    pub fn ").next())
+            .expect("FrameAllocator::new");
+        let mut named: Vec<&str> = body
+            .split("FrameError::")
+            .skip(1)
+            .map(|rest| {
+                rest.split(|c: char| !c.is_ascii_alphanumeric())
+                    .next()
+                    .unwrap_or("")
+            })
+            .collect();
+        named.sort_unstable();
+        named.dedup();
+        assert_eq!(named, ["BitmapTooSmall", "TooManyReserved"]);
+        // Its normal line begins as the refusals do, and is neither.
+        let normal = "intuence-kernel: frame allocator: 61204 free frames (239 MiB), bitmap of 1 pages at 0x1000";
+        assert!(!STOPS.all().iter().any(|line| normal.contains(line)));
+    }
+
+    /// TASKS item 338, the Founder session's piece on QA's seventh report: START-HERE.txt as testers read it, filled
+    /// by the package's own texts with the real name, version and limits, has no line wider than 80 characters. The
+    /// check counts characters, not bytes, and refuses a line of 81. The name and the version have the title's line
+    /// to themselves, and the rule is as long as the heading's longest line.
+    #[test]
+    fn start_here_as_the_package_fills_it_is_at_most_80_wide() {
+        fn too_wide(text: &str) -> Vec<&str> {
+            text.lines()
+                .filter(|line| line.chars().count() > 80)
+                .collect()
+        }
+        let files = alpha_package::launcher::write(&texts());
+        let start_here = files
+            .iter()
+            .find(|file| file.name == "START-HERE.txt")
+            .expect("START-HERE.txt");
+        let text = String::from_utf8(start_here.bytes.clone()).expect("UTF-8");
+        assert_eq!(too_wide(&text), Vec::<&str>::new());
+        for limit in framekernel::alpha_page::limits() {
+            let first = limit
+                .split_whitespace()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(text.contains(&first), "the limit {limit:?} is not in it");
+        }
+        let mut lines = text.lines();
+        let title = lines.next().expect("a title");
+        assert_eq!(
+            title,
+            format!(
+                "{PRODUCT} {}, build {}",
+                intuence_version::VERSION,
+                intuence_version::BUILD
+            )
+        );
+        let snapshot = lines.next().expect("a second line");
+        assert_eq!(snapshot, "A development snapshot, not for publication");
+        let width = title.chars().count().max(snapshot.chars().count());
+        assert_eq!(lines.next(), Some("=".repeat(width).as_str()));
+        // The control: 80 characters pass and 81 do not, and a character of two bytes counts once.
+        assert!(too_wide(&"a".repeat(80)).is_empty());
+        let wide = format!("x\n{}\ny", "a".repeat(81));
+        assert_eq!(too_wide(&wide), ["a".repeat(81)]);
+        assert!(too_wide(&"\u{e9}".repeat(80)).is_empty());
+    }
+
+    /// TASKS item 338: every boot fails on each stop line, so no start that passes has one, and each is a word that
+    /// both start files take inside quotation marks.
+    #[test]
+    fn every_boot_fails_on_each_stop_line() {
+        let failures = crate::boot_failures();
+        for line in STOPS.all() {
+            assert!(failures.contains(&line), "{line}");
+            assert!(
+                !line.contains(['\'', '"', '%', '!', '^']) && line.is_ascii(),
+                "{line}"
+            );
+        }
+        for line in [
+            STOPS.exception_named,
+            STOPS.kernel_prefix,
+            STOPS.loader_prefix,
+        ] {
+            assert!(
+                !line.contains(['\'', '"', '%', '!', '^']) && line.is_ascii(),
+                "{line}"
+            );
         }
     }
 }

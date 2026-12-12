@@ -1,4 +1,5 @@
-@NAME@ @VERSION@: a development snapshot, not for publication
+@NAME@ @VERSION@
+A development snapshot, not for publication
 @RULE@
 
 What this is
@@ -26,9 +27,9 @@ What you need
       Windows: the page above leads to a list of 64-bit installers by date.
         Tried with it: qemu-w64-setup-20260811.exe, in the folder 2026. That is
         QEMU 11.1.0.
-    @NAME@ was tested with QEMU @TESTED@. Another version may work, and
-    the start file says which one it found. One older than @X2APIC_SINCE@.0 can work on
-    Linux alone, with KVM.
+    @NAME@ was tested with QEMU @TESTED@. Another version
+    may work, and the start file says which one it found. One older than
+    @X2APIC_SINCE@.0 can work on Linux alone, with KVM.
 
 How to start it
   1. Unpack the whole ZIP file. It does not start from inside the ZIP file.
@@ -65,7 +66,8 @@ How to start it
 
   sh start.sh --full-screen  on a Mac, over the whole screen. It first says how
                              to leave.
-  sh start.sh --headless     without a window. It ends when it has finished.
+  sh start.sh --headless     without a window. It ends by itself, with its
+                             result or with why it stopped.
   sh start.sh --software     on Linux: with QEMU's software processor even
                              where your computer's own could be used, through
                              KVM.
@@ -90,11 +92,11 @@ How to remove it
   else is left.
 
 If something goes wrong
-  Before its last page, it is stuck if no new dot has come for 2 minutes, or if
+  Before its last page, it is stuck if no new dot has come for @QUIET_WORDS@, or if
   small technical lines have filled the window in place of the page. It then
-  stays like that. Close the window, or leave the full screen as in 3, or press
-  Ctrl+C if you started it without a window. Then start again: the next start is
-  a new try.
+  stays like that. Close the window, or leave the full screen as in 3. Without
+  a window, it ends by itself after @QUIET_WORDS@ with nothing new in its record.
+  Then start again: the next start is a new try.
   Please keep @LOG@ of the start that failed, and copy it to another
   folder first, because later starts replace it. It says how far the start came,
   the date and time, and which processor the machine was given: with KVM, that

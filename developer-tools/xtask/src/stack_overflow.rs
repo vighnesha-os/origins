@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use crate::settings::{Settings, Topology};
 use crate::{
-    Capture, Completed, Loader, Result, Scenario, bench, cargo, qemu_boot_failures, read_file,
-    run_scenario, run_step, toolchain,
+    Capture, Completed, Loader, Result, STOP_EXCEPTION, Scenario, bench, cargo, qemu_boot_failures,
+    read_file, run_scenario, run_step, toolchain,
 };
 
 /// The text every line of this build holds and no other image may (F2).
@@ -207,9 +207,10 @@ pub(crate) fn build_unsigned_with(
 fn scenario(cpus: u32) -> Scenario {
     let cpu = cpus - 1;
     let mut failures = qemu_boot_failures();
-    // The double fault is this boot's result; a page fault's report would be the overflow
-    // reported without one, which `boot_failures` already fails.
-    failures.retain(|f| *f != "(#DF double fault)");
+    // The double fault is this boot's result, and its report's last line is the one that ends a start of the alpha's
+    // package (TASKS item 338); a page fault's report would be the overflow reported without one, which
+    // `boot_failures` already fails.
+    failures.retain(|f| *f != "(#DF double fault)" && *f != STOP_EXCEPTION);
     failures.push("stack overflow boot failed");
     Scenario {
         label: label(cpus),

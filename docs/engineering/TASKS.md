@@ -18158,3 +18158,130 @@ Every tag read is lightweight: its ref is the commit, and no annotated tag neede
 - **The inner `actions/upload-artifact` is v7.0.0, not v7.0.2** like the direct pins. upload-pages-artifact v5.0.0 fixes it, and the work does not reach inside. Both are `node24`.
 - **"Runs on Node 24" rests on each `action.yml`'s `using` line,** read through the API: the line GitHub raises its warning from. Nothing of the actions' code was downloaded or run.
 - **The release notes are GitHub's own text.** Each claim drawn from them was checked against `action.yml` where `action.yml` can show it: the inputs, their defaults, the runtimes and the inner pin.
+
+### 338. A start without a window ends by itself where the system stops before its result, and says why; START-HERE.txt is at most 80 wide as testers read it (QA reports 6 and 7; TASKS item 258; CLAUDE.md §21, §69)
+
+Numbered by the coordinating session on 2026-12-12 at the Founder session's ruling (owner item 440) on QA's sixth report; its line is under "Next, in order". Lane C, at that session's word of the same day on lane C's plan, with the Founder session's six conditions, the HCI Architect's nine changes and the Founder session's two rulings on them, the row for the memory map with the HCI Architect's three points on it, and the Founder session's ruling that a fault's rows say "an error". START-HERE.txt's widths were added the same day, at the Founder session's word under item 440 on QA's seventh report, with four conditions. No person has reviewed this entry.
+
+| Field | |
+|---|---|
+| Task ID | TASKS item 338 |
+| Objective | A start of the alpha's package without a window (`--headless`) ends by itself, a few seconds after a line after which neither the system nor its loader goes on, or once its record has stayed the same for 2 minutes, and says why in rows of its own for each. Ctrl+C there names the reason too. A start in a window is never ended by the start file, and after the person closes it the same rows come. No line of START-HERE.txt is wider than 80 characters as the package fills it |
+| Source ownership | `developer-tools/alpha-package/src/start.sh`, `start.cmd`, `START-HERE.txt` (its title, its line on QEMU's version and its rows for a start without a window) and `launcher.rs` (`Stops`, `SETTLE_SECONDS`, `QUIET_MINUTES`, `FAULT_WIDTH` and the rule under the title), with the crate's tests; xtask's stop-line constants in `main.rs`, which `boot_failures` uses, and `package.rs`'s `STOPS`; `package_test.rs`'s three starts that end early and its measure of the record's silence; `stack_overflow.rs`'s list; `docs/design/ALPHA_SCREENS.md`'s section "A start without a window that stops before its result"; this record |
+| Architecture contract | No kernel or loader line changes, and no new one is needed. The start files look for lines the kernel and the loader already write; each is one named xtask constant, which the start files are filled from and every boot fails on |
+| Relevant specifications | None. POSIX `sh`, `grep -F`, `sed` and `awk` as the start file used them before |
+| Required dependencies | None new |
+| Security invariants | The start file never ends a window's machine. It quotes the record's own words only as one row, cut to 76 characters. Every stop line is one no passing boot has |
+| Performance constraints | The 2-minute bound is START-HERE.txt's own "stuck" rule. A normal start's longest silence was measured on the slowest host first (below) |
+| Required tests | `start_script.rs`, in `sh`, `dash` and `bash`, with a program in QEMU's place that keeps running as QEMU does: each stop line and its rows; the fault row's five cases; the 2-minute bound, shortened to 3 seconds, and a record that grows more often than that; the frame allocator's normal line, which ends no start; two QEMUs of other versions; the changed `-m` with a new stop line; KVM's processor rows; a window that is not ended; Ctrl+C with a reason and without one. `launcher.rs`: both start files' stop lines, bounds and cut. xtask: each stop line held to the file that writes it; the frame allocator's errors in an exhaustive match; every boot failing on each line. package-test, with QEMU itself: the loader's refusal, 64 MiB and a processor below the baseline, each ending by itself with its rows. START-HERE.txt filled by the package's own texts, every line at most 80 characters, with a control of 81 |
+| Actual deliverables | The files above, and the measurements and controls below |
+| Acceptance | All of the tests above, and each control below failing as it must; the product-name gate both ways; the quick gates; both scans; package-test on this Mac; then the pull request's package run, its macOS arm64 job with Homebrew's QEMU among them, green, with the record's longest silence read from that job's log at 30 s or less (the Founder session's R3, the slowest host first) |
+
+**Built** on 2026-12-12, on `claude/lane-c-t338`, cut from `main` at `9e33ddb2`, after PR 396 (batch 32) merged:
+- **The start without a window** (`start.sh --headless`) watches its record once a second. Three seconds (`SETTLE_SECONDS`) after a stop line, or once the record has stayed the same for 2 minutes (`QUIET_MINUTES`), it ends QEMU, prints that reason's rows and ends with status 1. Its first row now says that it ends by itself. Ctrl+C there ends QEMU, prints "Stopped." and then the reason's rows, if the record has one, and ends with 130.
+- **A start in a window is never ended by the start file.** When the person closes the window, the same rows come.
+- **The rows** are `docs/design/ALPHA_SCREENS.md`'s section "A start without a window that stops before its result", as the Founder session and the HCI Architect accepted it. The start file looks for their lines in this order: the timer's (TASKS item 269), too little memory (TASKS item 264), the processor, a refused check, a fault, the memory map, the loader's refusal and the loader's fault. Then come 2 minutes of nothing new. The rows that name QEMU's version use the version that the start file read from the person's own QEMU. The memory map's rows, like too little memory's, add TASKS item 264's row when the start file gives other memory than it came with.
+- **A fault's row** is the fault's words, then its place, on one row, cut to 76 characters (`FAULT_WIDTH`) with "...". The words are the line after the place, unless that line is the system's or the loader's own.
+- **"an error", not "a fault".** The rows above it say the system, or its loader, "stopped on an error in its own code". The Founder session ruled so on 2026-12-12 under item 440, as lane C's option (b): `package_test`'s calming-word test has "fault" on its list, for SLOW's "That is no fault.", and its only whole-line exceptions stay the refused timer's (owner item 499). That test passes unchanged. The HCI Architect was told.
+- **`start.cmd` is written to do the same.** The half of a start without a window that watches the record, `--its-end`, now also ends it on a stop line or on the bound. This Mac cannot run it, so its tests here read its text, and the pull request's Windows job is its evidence (below).
+- **START-HERE.txt** says, in the row for `--headless` and in "If something goes wrong", that a start without a window ends by itself.
+- **START-HERE.txt is at most 80 characters wide as testers read it** (QA's seventh report, at the Founder session's word under item 440). Three lines were wider once the package filled in the name, the version and QEMU's version, though only one was in the source:
+  - **The title** had 89 characters: "Intuence Operating System 0.1.0-dev, build 0: a development snapshot, not for publication". The name and the version now have the line to themselves, with 44 characters, and "A development snapshot, not for publication" is the next line, with 43. The title's line fits while the version has at most 45 characters. It has 18 now.
+  - **The rule** under it had 89. `launcher.rs` now makes it as long as the heading's longest line, counted in characters, so it has 44.
+  - **The QEMU line** had 88: "    Intuence Operating System was tested with QEMU 11.1.3. Another version may work, and". Its paragraph is wrapped again, with no word changed, into lines of 74, 72 and 42.
+
+**The stop lines are one list.** Each is an xtask constant in `main.rs`. `package::STOPS` gives them to the start files through `launcher::Texts`, and `boot_failures()` fails every boot on each, so no start that passes has one. Their values are the words `boot_failures()` already had, where it had them, since other scenarios compare with those words.
+
+| What happened | The line, as the start files look for it | Written by |
+|---|---|---|
+| A check the system cannot go on without failed | `intuence-kernel: boot refused` | `framekernel/src/bootproof.rs` |
+| The processor lacks what the system needs (QA's E3) | `: CPU baseline failed` | `framekernel/src/kernel.rs` |
+| A fault in the system's own code | `intuence-kernel: panic:` | `framekernel/src/report.rs` |
+| An exception, but a breakpoint | `intuence-kernel: rsp ` | `framekernel/src/console.rs`, `report_exception` |
+| The first memory map could not be used | `intuence-kernel: the memory map needs more page tables than can be counted`, `intuence-kernel: no usable region can hold` | `framekernel/frame/src/early.rs` |
+| The frame allocator refused that map | `intuence-kernel: frame allocator: TooManyReserved`, `…: BitmapTooSmall` | `early.rs`, from `FrameAllocator::new`'s two errors |
+| The start-up information could not be read | `intuence-kernel: invalid boot info` | `framekernel/src/report.rs` |
+| The loader refused the kernel | `intuence-boot: kernel rejected` | `boot/uefi/src/main.rs` |
+| A fault in the loader's own code | `intuence-boot: panic:` | `boot/uefi/src/main.rs` |
+
+**How "never goes on" was checked,** in the code at `9e33ddb2`, line by line:
+- **Refused checks:** `stop_if_refused` (`kernel.rs:687`) writes the refusal and halts.
+- **The processor:** `kernel.rs:201` writes the line and halts.
+- **Panics:** the kernel's handler (`kernel.rs:2470`) halts after its report, and the loader's (`boot/uefi/src/main.rs:2495`) spins after its line.
+- **The loader's refusal:** it returns to the firmware, which goes on to its next way to start, so QEMU goes on running.
+- **Exceptions:** `report_exception` returns after a breakpoint's line, which every boot takes and which has no `rsp` line. Every other exception is the kernel's last report.
+- **The memory map:** `init_memory`'s failure returns, and its first caller, `kernel.rs:211`, halts. Its second, `kernel.rs:394`, returns at `early.rs:437`, before any line is written.
+- **Invalid boot info:** `write_invalid`'s caller, `kernel.rs:78`, halts.
+- **Left to the 2-minute rule:** the three halts before the console exists, user isolation's and the late processors'.
+
+**The stack-overflow boot** ends on an exception's report on purpose, so its list leaves `intuence-kernel: rsp ` out, as it already left out the double fault's name.
+
+**Tests:**
+- **`tests/start_script.rs`**, in `sh`, `dash` and `bash`, with a program in QEMU's place that keeps running after its last line, as QEMU does:
+  - each stop line and its rows;
+  - the loader's refusal, with the firmware's lines every second after it;
+  - the fault's row in five cases: a long place, long words, words of two lines, no words, and the system's own line next;
+  - the 2-minute bound, made 3 seconds, and a record that grows every 2 seconds and then finishes;
+  - the frame allocator's normal line, which ends no start;
+  - two QEMUs of other versions, 9.0.4 and 10.2.1;
+  - `-m 96M`, with the memory map's line;
+  - KVM's processor rows;
+  - a window, not ended, whose rows come once it is closed;
+  - Ctrl+C with a reason, and without one.
+- **`launcher.rs`:** both start files' stop lines, bounds and cut; START-HERE.txt's heading and rule, with the tests' own name. Two tests of TASKS items 264 and 269 now read the early section as it is, with Ctrl+C's lines first and the memory's row in a section of its own.
+- **`package_test.rs`'s `the_start_file_says_what_is_read`** now finds Ctrl+C's "Stopped." where it is said, through the rows of a start that had not finished, in place of the old trap's line.
+- **xtask:**
+  - each stop line held to the words of the file that writes it;
+  - the frame allocator's errors in an exhaustive match, with `FrameAllocator::new`'s errors read from its body;
+  - every boot failing on each stop line, and no line with a character that either start file cannot take;
+  - START-HERE.txt as the package fills it, with the real name, version and limits: no line over 80 characters, counted as characters, with a control in the test that 80 pass and 81 do not;
+  - each change that package-test makes to a start file, in one place of each start file as the package fills it, on every host, with a control that a change found nowhere or twice is refused.
+- **`cargo xtask package-test`, with QEMU itself:** the loader's refusal, 64 MiB and QEMU's `Nehalem` processor each end by themselves with their rows. It also measures the record's longest silence in a normal start.
+
+**Evidence.** Each run on this Mac (an Apple M1 Max, QEMU 11.1.3) was inside `cargo xtask exclusive`; the pull request's run is CI's. The gates and the scans of each commit are in lane C's hand-over.
+- **The tests at the code's commit:** alpha-package's 76 passed, and xtask's 1,096 passed with 2 ignored. Clippy with `-D warnings` and `cargo fmt --check` were clean. `start_script.rs`'s tests of a start ran in `sh`, `dash` and `bash`.
+- **package-test, on the code's commit, passed** with QEMU's software processor:
+  - A normal start finished in 36.0 seconds. Its record's longest time without growing was 7 seconds, against the 2 minutes.
+  - These ended by themselves with their rows:
+    - a start file that gives 64 MiB, in 26.0 seconds;
+    - QEMU's `Nehalem` processor, in 5.5 seconds;
+    - a kernel with one byte changed, with its number in the manifest, refused by the loader, in 5.5 seconds.
+- **What QEMU does after the loader's refusal, without the new end.** The check used a copy of the package with its kernel changed, and with its start file's new end taken out: no stop lines and no bound, as `main`'s.
+  - After 180 seconds, the start file and QEMU were both still running.
+  - The record shows the firmware went on after the refusal: "Security Violation" for that way to start, then its next one, the UEFI shell, which waited at its prompt.
+  - That is what the start file now ends.
+- **The stack-overflow boot passed,** 2 of 2, with the exception's last line left out of its list.
+- **The controls,** each run against the change and then put back. They ran before the Founder session's ruling (b), which changed only the words of five rows. Each failed as it must:
+  - **C1:** `main`'s `start.sh` under the new tests. The six tests of a start without a window failed.
+  - **C2:** a window started through the loop of a start without one. `a_start_in_a_window_is_never_ended_by_the_start_file` failed.
+  - **C3:** a bound that never ends a start. `a_start_whose_record_stays_the_same_ends_by_itself` failed.
+  - **C4:** the frame allocator's two lines cut to their shared beginning. `the_frame_allocator_s_normal_line_ends_no_start` failed.
+  - **C5:** a stop line with one letter changed. `the_stop_lines_are_the_ones_written` failed.
+  - **C6:** `FrameAllocator::new` with a third refusal. `every_refusal_of_the_frame_allocator_is_a_stop_line` failed.
+  - **C7:** START-HERE.txt's title on one line again, as `main`'s. `start_here_as_the_package_fills_it_is_at_most_80_wide` failed.
+  - **C8:** its line on QEMU's version as `main`'s. The same test failed.
+  - After them, the change hashed as it did before.
+- **The pull request's first run** (PR 405, run 48983359523):
+  - **The Founder session's condition 5 is met.** CI's macOS arm64 package job, on an Apple M1 Virtual with QEMU 11.1.4, logged the record's longest time without growing as 7 seconds. The limit is 30.
+  - On that job, QEMU's `Nehalem` processor ended by itself in 6.5 seconds. Four of the five package jobs passed.
+  - **The Windows job failed** at the start that gives 64 MiB. package-test had changed `start.sh`, and Windows runs `start.cmd`, so the machine was given its 512 MiB. It finished with its normal result, and the start counted as one that did not stop early. Nothing had checked that the change was made.
+  - **The fix,** in a commit of its own:
+    - package-test changes the start file that this computer runs;
+    - each change must be in exactly one place, or the start does not begin;
+    - each change is written in the start file's own form of its line. The `-m` line is `    -m 512M \` in `start.sh` and ` -m 512M ^` in `start.cmd`, and the processor's line is the same in each, with `-cpu host` in `start.sh` alone. Each node's size, `id=onuma0,size=256M` and `id=onuma1,size=256M`, is the same text in both;
+    - a test holds both filled start files to each change on every host, with a control that a change found nowhere, or twice, is refused;
+    - in `start_script.rs`, TASKS item 264's own change of `-m` and 338's two changes, of `-m` and of the bound, now also require exactly one place.
+  - **No earlier pass claimed what it did not test.**
+    - TASKS item 253's machine without three parts already counted each of its changes (`with_less`, since `0cd29693`).
+    - TASKS item 264's change of `-m` (since `1c6d1b91`) changed `start.sh`, the only start file `start_script.rs` runs, and its test then read the 96M that QEMU was given.
+    - The change of the processor first had a form that matched nothing. It was refused on this Mac before any commit was pushed.
+    - Only the 64 MiB start on Windows ran as it was, and that job failed rather than passed.
+  - **This Mac cannot run `start.cmd`.** The pull request's Windows job is the evidence for its starts that end early: the 64 MiB start, the processor below the baseline and the loader's refusal. That job's first run did show its start without a window running to its normal result, without the new bound ending it early.
+
+**Limits:**
+- `start.cmd`'s starts that end early are proved only by the pull request's Windows job, from the run after the fix above. This Mac cannot run them.
+- A panic and an exception were tried only with records written by the tests, not with the kernel.
+- The 2-minute bound was measured only on this Mac (7 seconds) and on CI's macOS arm64 job (7 seconds). No one has measured it on every computer the package is for.
+- TASKS item 22's refusal of a processor by the loader is not yet a stop line. Whichever of items 22 and 338 lands second adds it, with the processor's rows (the Founder session's condition 3).
+
+**Review:** none. One AI session wrote this, and no person has reviewed it.

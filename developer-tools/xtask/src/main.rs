@@ -4635,6 +4635,40 @@ fn rented_scenario(scenario: &mut Scenario, shape: Shape) {
     );
 }
 
+/// The lines after which the alpha's kernel or its loader never goes on (TASKS item 338): a start of the package without
+/// a window ends a few seconds after one, and its start files say why ([`package::texts`]). Every boot fails on each
+/// ([`boot_failures`]). Each is held to the file that writes it by `the_stop_lines_are_the_ones_written`, and a value
+/// here is the same as the words it had in [`boot_failures`] before, which other scenarios compare with.
+const STOP_REFUSED: &str = "intuence-kernel: boot refused";
+/// The processor lacks what the kernel needs, which the line names before this.
+const STOP_BASELINE: &str = ": CPU baseline failed";
+/// A panic of the kernel's, written by `report::write_panic`.
+const STOP_PANIC: &str = "intuence-kernel: panic:";
+/// The last line of the kernel's report of an exception other than a breakpoint.
+const STOP_EXCEPTION: &str = "intuence-kernel: rsp ";
+/// How the line of that report begins that names the exception.
+const EXCEPTION_NAMED: &str = "intuence-kernel: exception ";
+/// The first memory map that the kernel could not use, and the boot information it could not read: the five lines
+/// after which it halts before any check.
+const STOP_UNUSABLE: [&str; 5] = [
+    "intuence-kernel: the memory map needs more page tables than can be counted",
+    "intuence-kernel: no usable region can hold",
+    FRAMES_TOO_MANY_RESERVED,
+    FRAMES_BITMAP_TOO_SMALL,
+    "intuence-kernel: invalid boot info",
+];
+/// The frame allocator's first refusal as the kernel builds it, whole, so that its normal line, which begins as the two
+/// refusals do, is neither.
+const FRAMES_TOO_MANY_RESERVED: &str = "intuence-kernel: frame allocator: TooManyReserved";
+/// Its second, whole for the same reason.
+const FRAMES_BITMAP_TOO_SMALL: &str = "intuence-kernel: frame allocator: BitmapTooSmall";
+/// The loader refused the kernel.
+const STOP_REJECTED: &str = "intuence-boot: kernel rejected";
+/// A panic of the loader's.
+const STOP_LOADER_PANIC: &str = "intuence-boot: panic:";
+/// How the loader's lines begin.
+const LOADER_PREFIX: &str = "intuence-boot: ";
+
 /// What fails a kernel boot under QEMU alone, and never a physical machine's (the review of TASKS 63's
 /// B3 addendum, B3-18): on QEMU's tables the AML proof must run, so its line saying the tables are
 /// not QEMU's ends the boot at once, not at the boot test's timeout on a missing marker. On a
@@ -4662,24 +4696,29 @@ fn qemu_boot_failures() -> Vec<&'static str> {
 /// Output that fails any kernel boot the moment it appears, under QEMU or on a machine.
 fn boot_failures() -> Vec<&'static str> {
     vec![
-        "intuence-boot: panic:",
-        "intuence-kernel: panic:",
-        "intuence-boot: kernel rejected",
+        STOP_LOADER_PANIC,
+        STOP_PANIC,
+        STOP_REJECTED,
         // The loader's generator: a failed self-test, no generator, or a stack that ran over.
         "intuence-boot: random: known-answer test FAILED",
         "intuence-boot: random: no seed for the kernel",
         "ran over its stack",
         "kernel stacks' region: WRONG",
-        "intuence-kernel: invalid boot info",
+        STOP_UNUSABLE[4],
         "intuence-kernel: invalid image",
         // ADR-0013: a proof whose failure stops the boot said so.
-        "intuence-kernel: boot refused",
+        STOP_REFUSED,
+        // An exception's report, but for a breakpoint's, which every boot takes (TASKS item 338).
+        STOP_EXCEPTION,
         "(#DF double fault)",
         "(#GP general protection)",
         "(#PF page fault)",
         "(#UD invalid opcode)",
         "intuence-kernel: machine check:",
-        "intuence-kernel: no usable region can hold",
+        STOP_UNUSABLE[0],
+        STOP_UNUSABLE[1],
+        STOP_UNUSABLE[2],
+        STOP_UNUSABLE[3],
         "intuence-kernel: frame allocator exhausted",
         "did not keep its contents",
         "could not be freed",
@@ -4709,7 +4748,7 @@ fn boot_failures() -> Vec<&'static str> {
         // or after them. The kernel goes on, and the scenario fails, under QEMU or on a machine.
         "intuence-kernel: scheduler: pinned mode:",
         ": topology failed",
-        ": CPU baseline failed",
+        STOP_BASELINE,
         ": numa failed",
         ": slit failed",
         ": acpi tables failed",

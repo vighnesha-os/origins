@@ -240,6 +240,143 @@ It was started with 96 MiB. The start file gives it 512 MiB: start it again from
 - **A screen above 1280 by 800** (QA's D9). There the kernel's lines are the screen, a limit this page publishes. The result now calls the software processor's failed "speculation controls" expected, as the pages do: `86 of 87 checks passed. 1 FAILED, as expected here.` The record has each failed check's row of the last page, with its text, one line each, written by the function that writes the page's rows: `intuence-kernel: alpha: FAILED: speculation controls (expected here). QEMU's software processor has none of the guards …`. On that screen this is the reason, as the last lines. The start files print the result and the parts, as before, and not these rows.
 - **(A)** That a tester who reads "too little memory" starts the package again as it came, and does not report it.
 
+### A start without a window that stops before its result (TASKS item 338)
+
+*Lane C's words, which the Founder session accepted under item 440 on 2026-12-12 with six conditions:*
+- *the loader's row asks for a report if the start ends so again;*
+- *QEMU's version in a row is always the person's own;*
+- *TASKS item 22's refusal of a processor maps to the processor's rows;*
+- *a fault's row is the fault's words, then its place, on one row, cut to 76 characters with "...";*
+- *the 2-minute rule is measured first on the slowest host;*
+- *the HCI Architect reads this section.*
+
+*The HCI Architect asked for nine changes the same day. The Founder session accepted them, with two rulings of its own:*
+- *the fault's words come before its place;*
+- *the first memory map's refusals and an invalid boot info join the stop lines.*
+
+*It then accepted lane C's row for those lines, and the HCI Architect's three points on it: QEMU's version in it, the window after an invalid boot info, and TASKS item 264's row where the memory was changed.*
+
+*Lane C built them in `start.sh` and `start.cmd`. `start.cmd` has never been run on Windows: its tests read its text.*
+
+QA's sixth report found two faults:
+- A start without a window never ended by itself when the system stopped before its result: a kernel that refused its processor (E3), or had too little memory (E5).
+- Ctrl+C then said only "Stopped.".
+
+In a window, closing it gave the right rows. The record's last line had the reason in both cases.
+
+- **Why it did not end.** The system never turns the machine off. Where it stops early, it writes why in the record and halts, and QEMU goes on running. Where the loader refuses, it hands the machine back to the firmware, which goes on to its next way to start.
+- **How the start file knows now.** It looks in the record, once a second, for a line after which neither the system nor its loader goes on. Three seconds after one comes, it ends QEMU, prints the rows below, and ends with status 1. The lines are these, each also a failure of every boot test, so no start that passes has one:
+
+| What happened | The line |
+|---|---|
+| A check the system cannot go on without failed, its memory or its timer among them | `intuence-kernel: boot refused: ` |
+| The processor lacks what the system needs (E3) | `: CPU baseline failed` |
+| The processor, refused by the loader (TASKS item 22) | the loader's line, once item 22 has it |
+| A fault in the system's own code | `intuence-kernel: panic: `, and an exception's `intuence-kernel: rsp ` |
+| The memory map, or the start-up information, that the loader handed it could not be used | `intuence-kernel: the memory map needs more page tables than can be counted`, `intuence-kernel: no usable region can hold the `, `intuence-kernel: frame allocator: TooManyReserved`, `intuence-kernel: frame allocator: BitmapTooSmall`, `intuence-kernel: invalid boot info: ` |
+| The loader refused the kernel | `intuence-boot: kernel rejected` |
+| A fault in the loader's own code | `intuence-boot: panic: ` |
+
+- **Nothing new for 2 minutes.** A record that has not grown for 2 minutes is of a start that is stuck, by START-HERE.txt's own rule: "no new dot has come for 2 minutes". Without a window nobody can see the dots, so the start file ends it.
+  - It is one figure, which START-HERE.txt and both start files take from one place.
+  - A stop with none of the lines above ends this way, with those rows.
+  - A start that is stuck but still writes lines does not end by itself, and Ctrl+C still ends it.
+- **The figures.** `cargo xtask package-test` measures the longest time a normal start's record stays the same, sampled once a second, and prints it.
+  - **On this Mac,** an Apple M1 Max with QEMU 11.1.3's software processor, it was 7 seconds, against the 2 minutes.
+  - **CI's macOS arm64 package job** is the slowest host, and its figure is read from the pull request's own run. It must be 30 seconds or less, by the Founder session's condition.
+  - No one has measured it on every computer the package is for, and a slower one may be ended early.
+- **A window is never ended by the start file.** In a window, the system shows its record when it stops, and the person reads why there. Where its loader refuses, the firmware goes on, and its own screens may take the place of the loader's line. After an invalid boot info, the system stops before it can draw, so the window shows no page and only the record says why. Either way the person closes the window, and the rows below then come in the terminal, as they do without a window.
+- **Ctrl+C,** in start.sh, without a window as in a full screen: the result, if the start had one, or else "Stopped." and the rows below. Its status is 130. start.cmd is written to do the same, and has never been run on Windows.
+
+**The terminal.** Where the record has the timer's or the memory's line, their rows come, and not these. After Ctrl+C, "Stopped." comes first. The names, the words of a fault and QEMU's version are the record's and the person's own.
+
+The processor (E3, and the loader's refusal of it once item 22 has one), under KVM:
+
+```
+It ended before Intuence Operating System had finished. Its record, intuence-log.txt,
+says the processor it was given lacks what Intuence Operating System needs: AVX2 FMA.
+That is your computer's own processor, through KVM. Start it again as before, with --software
+after start.sh. If that ends so too, please keep intuence-log.txt and report it. START-HERE.txt says how.
+```
+
+and with QEMU's software processor, in place of the last two rows:
+
+```
+It was given QEMU's software processor, which should have all that Intuence Operating System
+needs. Please keep intuence-log.txt and report it, with your QEMU's version, 9.2.0.
+START-HERE.txt says how.
+```
+
+Another check it cannot go on without:
+
+```
+It ended before Intuence Operating System had finished. Its record, intuence-log.txt,
+says what failed that it cannot go on without: kernel heap. So it stopped.
+Please keep intuence-log.txt and report it. START-HERE.txt says how.
+```
+
+A fault in its own code. The row from the record has the fault's words first and then its place, as "panic: <words> (at <file:line:col>)". Rust writes the words on the line after the place, and only that one line is joined, unless it is the system's or the loader's own. Without words, the row is the fault's own line: "panic: panicked at <file:line:col>". The row is cut to 76 characters with "...". For an exception, the row is the line that names it.
+
+```
+It ended before Intuence Operating System had finished: it stopped on an error in its own
+code. Its record, intuence-log.txt, says:
+  panic: index out of bounds: the len is 3 but the index is 7 (at framekern...
+Please keep intuence-log.txt and report it. START-HERE.txt says how.
+```
+
+```
+  exception 14 (#PF page fault) at rip 0x77, error code 0x2
+```
+
+The memory map, or the start-up information, could not be used. Where the start file gives the machine other memory than it came with, TASKS item 264's third row follows, as it does for too little memory:
+
+```
+It ended before Intuence Operating System had finished: it could not use what its loader
+handed it. Its record, intuence-log.txt, says:
+  no usable region can hold the 1234-page frame bitmap and table pool
+Please keep intuence-log.txt and report it, with your QEMU's version, 9.2.0. START-HERE.txt says how.
+It was started with 96 MiB. The start file gives it 512 MiB: start it again from the start file, unchanged.
+```
+
+The loader refused the kernel:
+
+```
+It ended before Intuence Operating System had started: its loader refused the kernel
+it was given. Unpack the ZIP file again.
+If it ends so again, please report it. START-HERE.txt says how.
+```
+
+A fault in the loader's own code: as for the system's, with "It ended before Intuence Operating System had started: its loader stopped on an error in its own code."
+
+Nothing new for 2 minutes, without a window only:
+
+```
+It ended before Intuence Operating System had finished: nothing new came in its record,
+intuence-log.txt, for 2 minutes, so the start file ended it. Please keep intuence-log.txt,
+which says how far it came, and try again: each start is a new one.
+If it happens again, please report it. START-HERE.txt says how.
+```
+
+Ctrl+C without a window, where the record gives no reason:
+
+```
+Stopped.
+It had not finished. Its record, intuence-log.txt, says how far it came.
+```
+
+**The first row of a start without a window:** "It is running without a window, and ends when it has finished or has stopped. To leave before, press Ctrl+C."
+
+**START-HERE.txt:**
+- in the row for `--headless`: "without a window. It ends by itself, with its result or with why it stopped.";
+- in "If something goes wrong": "Close the window, or leave the full screen as in 3. Without a window, it ends by itself after 2 minutes with nothing new in its record. Then start again: the next start is a new try.";
+- **at most 80 characters wide as testers read it** (QA's seventh report, at the Founder session's word under item 440). The name and the version have the title's line to themselves, and "A development snapshot, not for publication" is the next line. The rule under them is as long as the longer of the two. The paragraph on QEMU's version is wrapped again, with no word changed.
+
+All three are written on top of PR 396's change to that file.
+
+- **(A)** That a person who reads the processor's rows under KVM tries `--software` before reporting it.
+- **(A)** That a fault's one row is enough for a report, since the record has the rest.
+- **(A)** That a person whose start was ended after 2 minutes tries again before reporting it.
+
 ## What the kernel fills in. Every other word is fixed
 
 | On the page | From |

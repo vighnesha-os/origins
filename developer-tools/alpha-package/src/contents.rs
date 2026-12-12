@@ -134,6 +134,7 @@ mod tests {
                 too_little: "too little memory: ".into(),
                 unmeasured: "not measured: ".into(),
                 unmeasured_text: vec!["It was not measured.".into()],
+                stops: crate::launcher::EXAMPLE_STOPS,
             },
             boot: vec![file("EFI/BOOT/BOOTX64.EFI", b"loader")],
             test_disk: b"disk".into(),

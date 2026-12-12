@@ -46,6 +46,7 @@ rem writing once, so a second start from this folder ends here. Only what Window
 rem hidden. An error in the start is shown.
 set "alone="
 set "status=1"
+set "interrupted="
 3>&2 2>nul (
     9>run\process call :start 2>&3
 )
@@ -134,7 +135,7 @@ echo This QEMU has no window of its own. Without a window: start.cmd --headless
 goto not_started
 :shown
 
-del /f /q run\test-disk.img run\@OWN_VARIABLES@ run\status 2>nul
+del /f /q run\test-disk.img run\@OWN_VARIABLES@ run\status run\quiet run\asked 2>nul
 copy /b /y @TEST_DISK@ run\@TEST_DISK@ >nul && copy /b /y "%firmware%\@VARIABLES@" run\@OWN_VARIABLES@ >nul && goto copied
 echo(
 echo The files that the machine writes to could not be copied into run\. Is the disk full?
@@ -166,10 +167,12 @@ if "%display%"=="sdl" set "display=sdl,show-cursor=on"
 set "ended=%errorlevel%"
 goto ended
 :without_a_window
-echo It is running without a window, and ends when it has finished. To leave before, press Ctrl+C.
+echo It is running without a window, and ends when it has finished or has stopped. To leave before, press Ctrl+C.
 .\start.cmd --its-end | .\start.cmd --the-machine
 set "ended=1"
 for /f %%s in (run\status) do set "ended=%%s"
+rem QEMU ended without the other half's word: without a window, that is Ctrl+C (TASKS item 338).
+if "%ended%"=="0" if not exist run\asked set "interrupted=yes"
 :ended
 
 if "%ended%"=="0" goto finished
@@ -222,18 +225,106 @@ echo The full record is in @LOG@, in this folder.
 set "status=0"
 exit /b
 :early
+rem After Ctrl+C without a window, "Stopped." comes first, and the status is 130, as start.sh's (TASKS item 338).
+if defined interrupted set "status=130"
+if defined interrupted echo(
+if defined interrupted echo Stopped.
 "%system%\findstr.exe" /l /c:"@TIMER_WRONG@" @LOG@ >nul 2>nul && goto refused_timer
 "%system%\findstr.exe" /b /l /c:"@TOO_LITTLE@" @LOG@ >nul 2>nul && goto too_little
+rem The other lines after which the system or its loader stops, each with rows of its own (TASKS item 338).
+"%system%\findstr.exe" /l /c:"@BASELINE@" @LOG@ >nul 2>nul && goto below
+"%system%\findstr.exe" /l /c:"@REFUSED@" @LOG@ >nul 2>nul && goto refused
+"%system%\findstr.exe" /l /c:"@PANIC@" @LOG@ >nul 2>nul && goto panicked
+"%system%\findstr.exe" /l /c:"@EXCEPTION@" @LOG@ >nul 2>nul && goto excepted
+"%system%\findstr.exe" /l @CMD_UNUSABLE@ @LOG@ >nul 2>nul && goto unusable
+"%system%\findstr.exe" /l /c:"@REJECTED@" @LOG@ >nul 2>nul && goto rejected
+"%system%\findstr.exe" /l /c:"@LOADER_PANIC@" @LOG@ >nul 2>nul && goto loader_panicked
+if exist run\quiet goto quiet
+if defined interrupted goto stopped_early
 echo(
 echo It ended before @NAME@ had finished.
-echo Did it end by itself, had no new dot come for 2 minutes, or had its page given way to small
+echo Did it end by itself, had no new dot come for @QUIET_WORDS@, or had its page given way to small
 echo technical lines? Then please keep @LOG@, which says how far it came, and try
 echo again: each start is a new one.
 if "%window%"=="yes" set "status=0"
 exit /b
+:stopped_early
+echo It had not finished. Its record, @LOG@, says how far it came.
+exit /b
+rem The processor lacks what the system needs: its names, from the record.
+:below
+call :line "@BASELINE@"
+set "lacks=%line:*missing:=%"
+call :strip_end lacks "@BASELINE@"
+if not defined interrupted echo(
+echo It ended before @NAME@ had finished. Its record, @LOG@,
+setlocal EnableDelayedExpansion
+echo says the processor it was given lacks what @NAME@ needs:!lacks!.
+endlocal
+echo It was given QEMU's software processor, which should have all that @NAME@
+echo needs. Please keep @LOG@ and report it, with your QEMU's version, %version%.
+echo START-HERE.txt says how.
+goto told_early
+:refused
+call :line "@REFUSED@"
+set "checks=%line:*@REFUSED@: =%"
+call :strip_end checks " failed; "
+if not defined interrupted echo(
+echo It ended before @NAME@ had finished. Its record, @LOG@,
+setlocal EnableDelayedExpansion
+echo says what failed that it cannot go on without: !checks!. So it stopped.
+endlocal
+echo Please keep @LOG@ and report it. START-HERE.txt says how.
+goto told_early
+:panicked
+if not defined interrupted echo(
+echo It ended before @NAME@ had finished: it stopped on an error in its own
+echo code. Its record, @LOG@, says:
+call :panic_row "@PANIC@"
+echo Please keep @LOG@ and report it. START-HERE.txt says how.
+goto told_early
+:excepted
+if not defined interrupted echo(
+echo It ended before @NAME@ had finished: it stopped on an error in its own
+echo code. Its record, @LOG@, says:
+call :named_exception
+echo Please keep @LOG@ and report it. START-HERE.txt says how.
+goto told_early
+:unusable
+set "line="
+for /f "delims=" %%r in ('^""%system%\findstr.exe" /l @CMD_UNUSABLE@ @LOG@^"') do if not defined line set "line=%%r"
+if not defined interrupted echo(
+echo It ended before @NAME@ had finished: it could not use what its loader
+echo handed it. Its record, @LOG@, says:
+call :row
+echo Please keep @LOG@ and report it, with your QEMU's version, %version%. START-HERE.txt says how.
+call :given_row
+goto told_early
+:rejected
+if not defined interrupted echo(
+echo It ended before @NAME@ had started: its loader refused the kernel
+echo it was given. Unpack the ZIP file again.
+echo If it ends so again, please report it. START-HERE.txt says how.
+goto told_early
+:loader_panicked
+if not defined interrupted echo(
+echo It ended before @NAME@ had started: its loader stopped on an error in its own
+echo code. Its record, @LOG@, says:
+call :panic_row "@LOADER_PANIC@"
+echo Please keep @LOG@ and report it. START-HERE.txt says how.
+goto told_early
+:quiet
+if not defined interrupted echo(
+echo It ended before @NAME@ had finished: nothing new came in its record,
+echo @LOG@, for @QUIET_WORDS@, so the start file ended it. Please keep @LOG@,
+echo which says how far it came, and try again: each start is a new one.
+echo If it happens again, please report it. START-HERE.txt says how.
+:told_early
+if "%window%"=="yes" set "status=0"
+exit /b
 rem The system refused its timer, which a busy or slow computer can make it do (TASKS item 269).
 :refused_timer
-echo(
+if not defined interrupted echo(
 echo It ended before @NAME@ had finished. Its record, @LOG@, says "@TIMER_WORDS@".
 echo That can happen when your computer is slow or has too much else to do.
 echo Close other programs and try again: each start is a new one.
@@ -249,15 +340,81 @@ set "short=%short:~@TOO_LITTLE_LENGTH@%"
 for /f "tokens=1" %%f in ("%short%") do set "free=%%f"
 set "need=%short:*they need =%"
 for /f "tokens=1" %%n in ("%need%") do set "need=%%n"
+if not defined interrupted echo(
+echo It ended before @NAME@ had finished. Its record, @LOG@,
+echo says it had too little memory: %free% MiB free as its checks began, where they need %need% MiB.
+call :given_row
+if "%window%"=="yes" set "status=0"
+exit /b
+
+rem Where this file was changed to give the machine other memory than it came with, and the manifest with it: how much,
+rem and that the start file gives what it came with (TASKS items 264 and 338). Its own line that begins with -m says it.
+:given_row
 set "given="
 for /f "tokens=2" %%m in ('^""%system%\findstr.exe" /b /l /c:" -m " "%~f0"^"') do if not defined given set "given=%%m"
 if defined given set "given=%given:M=%"
-echo(
-echo It ended before @NAME@ had finished. Its record, @LOG@,
-echo says it had too little memory: %free% MiB free as its checks began, where they need %need% MiB.
 if not "%given%"=="@GIVEN_MIB@" echo It was started with %given% MiB. The start file gives it @GIVEN_MIB@ MiB: start it again from the start file, unchanged.
-if "%window%"=="yes" set "status=0"
 exit /b
+
+rem The first line of the record that has %1, in line.
+:line
+set "line="
+for /f "delims=" %%r in ('^""%system%\findstr.exe" /l /c:%1 @LOG@^"') do if not defined line set "line=%%r"
+exit /b
+
+rem The variable %1 without the first %2 in it and all that follows: %2 becomes a mark that the record's lines do
+rem not have, and what comes before the first mark is kept.
+:strip_end
+setlocal EnableDelayedExpansion
+set "value=!%1!"
+set "value=!value:%~2=`!"
+rem The loop's value is put in as cmd.exe reads the line, before endlocal runs, so it reaches the caller.
+for /f "delims=`" %%c in ("!value!") do endlocal & set "%1=%%c" & exit /b
+endlocal
+exit /b
+
+rem What the record says of a stop, on one row two spaces in, without the first word of its line, and cut to
+rem @FAULT_WIDTH@ characters with "..." (TASKS item 338): the variable line.
+:row
+setlocal EnableDelayedExpansion
+set "said=!line:*: =!"
+if not "!said:~@FAULT_WIDTH@!"=="" set "said=!said:~0,@FAULT_CUT@!..."
+echo(  !said!
+endlocal
+exit /b
+
+rem A fault's line, the first that has %1, and its words, which Rust writes on the next line: the words first, if
+rem that line is not the system's or its loader's own, and then the place, without its colon, on one row.
+:panic_row
+set "line="
+set "at="
+for /f "tokens=1* delims=:" %%a in ('^""%system%\findstr.exe" /n /l /c:%1 @LOG@^"') do if not defined at set "at=%%a" & set "line=%%b"
+rem The line after it, by its number among all of the record's lines, the empty ones too: every line is one that
+rem does not have two backquotes.
+set /a next=at+1 >nul
+set "words="
+for /f "tokens=1* delims=:" %%a in ('^""%system%\findstr.exe" /n /v /l /c:"``" @LOG@^"') do if "%%a"=="%next%" set "words=%%b"
+setlocal EnableDelayedExpansion
+set "head=!line:*%~1=!"
+if "!head:~0,1!"==" " set "head=!head:~1!"
+set "said=panic: !head!"
+if "!words:~0,@KERNEL_PREFIX_LENGTH@!"=="@KERNEL_PREFIX@" set "words="
+if "!words:~0,@LOADER_PREFIX_LENGTH@!"=="@LOADER_PREFIX@" set "words="
+if not "!head:~0,12!"=="panicked at " goto panic_said
+set "place=!head:~12!"
+if "!place:~-1!"==":" set "place=!place:~0,-1!"
+if defined words (set "said=panic: !words! (at !place!)") else set "said=panic: panicked at !place!"
+:panic_said
+if not "!said:~@FAULT_WIDTH@!"=="" set "said=!said:~0,@FAULT_CUT@!..."
+echo(  !said!
+endlocal
+exit /b
+
+rem An exception's report: its line that names it is the last of the record's that begin so.
+:named_exception
+set "line="
+for /f "delims=" %%r in ('^""%system%\findstr.exe" /l /c:"@EXCEPTION_NAMED@" @LOG@^"') do set "line=%%r"
+goto row
 
 :not_started
 echo(
@@ -286,14 +443,30 @@ exit /b
 
 
 rem Without a window, QEMU reads its commands from the other half, which says "quit" once the record
-rem has its last line. The names below are the variables of the start above.
+rem has its last line, @SETTLE@ seconds after a line after which neither the system nor its loader goes on, or once
+rem the record has stayed the same for @QUIET@ seconds (TASKS item 338). It leaves run\asked when it says so, and
+rem run\quiet for the last. The names below are the variables of the start above.
 :the_machine
 "%qemu%" %machine% -display none -monitor stdio -serial file:@LOG@ >nul 2>run\qemu-said.txt
 (echo %errorlevel%)>run\status
 exit /b
 :its_end
+set "since=0"
+set "quiet=0"
+set "size="
+:its_end_again
 if exist run\status exit /b
-"%system%\findstr.exe" /l /c:"@LAST_LINE@" @LOG@ >nul 2>nul && (echo quit& exit /b)
+"%system%\findstr.exe" /l /c:"@LAST_LINE@" @LOG@ >nul 2>nul && goto asked
+"%system%\findstr.exe" /l @CMD_STOP_LINES@ @LOG@ >nul 2>nul && set /a since+=1 >nul
+if %since% gtr @SETTLE@ goto asked
+set "now="
+for %%f in (@LOG@) do set "now=%%~zf"
+if "%now%"=="%size%" (set /a quiet+=1 >nul) else (set "size=%now%" & set "quiet=0")
+if %quiet% geq @QUIET@ (echo quiet)>run\quiet& goto asked
 rem A second, which nothing else counts where there is no keyboard.
 "%system%\ping.exe" -n 2 127.0.0.1 >nul
-goto its_end
+goto its_end_again
+:asked
+(echo asked)>run\asked
+echo quit
+exit /b
