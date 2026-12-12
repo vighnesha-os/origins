@@ -52,8 +52,8 @@ use framekernel::raster::{
 use crate::settings::Settings;
 use crate::{
     Accel, BOOT_VERDICT, Completed, HALT_LINE, Look, Looks, NOT_CHECKED, NOT_MEASURED, Result,
-    Scenario, boot_scenario, check_kernel_log, check_screen, disk, run_scenario, screen,
-    stack_overflow, toolchain, verdict_failed_beyond,
+    Scenario, boot_scenario, check_kernel_log, disk, run_scenario, screen, stack_overflow,
+    toolchain, verdict_failed_beyond,
 };
 
 /// The text of every line about the picture, which this build alone has: no other image may hold it (F2).
@@ -156,14 +156,19 @@ pub(crate) fn boot(base: &Settings) -> Result {
     };
     run_scenario(&on_a_large_screen(&large), &kernel, &large, None)
         .map_err(|e| format!("boot-alpha: {e}"))?;
-    let old = Settings {
-        cpu: format!("{},-avx2", base.cpu),
-        ..base.clone()
-    };
-    run_scenario(&refused(base), &kernel, &old, None).map_err(|e| format!("boot-alpha: {e}"))?;
+    // TASKS item 22: the loader refuses a processor below the baseline, one without a SIMD feature
+    // and one without an integer feature the kernel is built with.
+    for (missing, named) in REFUSED_PROCESSORS {
+        let old = Settings {
+            cpu: format!("{},{missing}", base.cpu),
+            ..base.clone()
+        };
+        run_scenario(&refused(base, named), &kernel, &old, None)
+            .map_err(|e| format!("boot-alpha: {e}"))?;
+    }
     crate::panic_boot::boot_alpha(base).map_err(|e| format!("boot-alpha: {e}"))?;
     println!(
-        "xtask: boot-alpha passed: the first page was on the screen with the checks that had ended; after the verdict a program's picture stayed for 8 s, with every pixel of the frame; then the last page said what the verdict says, and asked for a report under a hypervisor that does not say who it is; on a screen of 1920 by 1080 the record said that result and why each check failed; and a processor the kernel refuses, a panic and a report that failed in its turn left the log on the screen"
+        "xtask: boot-alpha passed: the first page was on the screen with the checks that had ended; after the verdict a program's picture stayed for 8 s, with every pixel of the frame; then the last page said what the verdict says, and asked for a report under a hypervisor that does not say who it is; on a screen of 1920 by 1080 the record said that result and why each check failed; a processor without AVX2 and one without BMI2 were refused by the loader before it read the kernel; and a panic and a report that failed in its turn left the log on the screen"
     );
     Ok(())
 }
@@ -271,26 +276,56 @@ pub(crate) fn first_page_was_there(done: &Completed) -> Result {
     accepts(early).map_err(|e| format!("the first page, early: {e}"))
 }
 
-/// The boot on a processor below the baseline: nothing comes after the line that says so, and the screen is the
-/// console's.
-fn refused(settings: &Settings) -> Scenario {
-    const REFUSED: &str = ": CPU baseline failed";
+/// The processors below the baseline the alpha's boots are refused on (TASKS item 22): what QEMU's processor model
+/// is given, and the name the loader's line gives it. AVX2 is a SIMD feature the kernel's baseline names; BMI2 is one
+/// of the integer features the kernel is built with (CLAUDE.md §14), so the loader's refusal on it also shows that the
+/// loader runs without it.
+const REFUSED_PROCESSORS: [(&str, &str); 2] = [("-avx2", "AVX2"), ("-bmi2", "BMI2")];
+
+/// What the loader prints when it refuses a processor, up to what it lacks (`intuence_boot_uefi::baseline`).
+const LOADER_REFUSES: &str = "intuence-boot: this processor is below the x86-64-v3 baseline Intuence Operating System requires; missing:";
+
+/// The boot on a processor below the baseline, without `named`: the loader refuses it before it reads the kernel,
+/// so no line of the kernel's comes. The screen holds the firmware's console, which is not checked.
+fn refused(settings: &Settings, named: &'static str) -> Scenario {
     let mut scenario = boot_scenario(settings);
-    scenario.failures.retain(|failure| *failure != REFUSED);
+    scenario.failures.extend([
+        "intuence-boot: read ",
+        "intuence-boot: exiting boot services",
+        "intuence-kernel: ",
+    ]);
     Scenario {
-        label: "the alpha's kernel on a processor it refuses",
+        label: "the alpha's kernel on a processor the loader refuses",
         markers: vec![
-            "intuence-boot: exiting boot services; entering the Framekernel".into(),
-            "intuence-kernel: console: framebuffer ".into(),
-            "intuence-kernel: this CPU is below the x86-64-v3 baseline ".into(),
-            " AVX2".into(),
-            REFUSED.into(),
+            LOADER_REFUSES.into(),
+            format!(" {named}"),
+            "; the kernel is not started".into(),
         ],
-        check: Some(|done, _| check_screen(done)),
+        check: Some(|done, _| refused_before_the_kernel(&done.serial)),
         quiet: Some(std::time::Duration::from_secs(2)),
         built: Some(target()),
         ..scenario
     }
+}
+
+/// Fails unless the loader said it refused the processor and nothing after it came from the kernel: no line of the
+/// kernel's, and the loader never read its image or left the firmware.
+fn refused_before_the_kernel(log: &str) -> Result {
+    if !log.contains(LOADER_REFUSES) {
+        return Err("the loader did not say it refused the processor".into());
+    }
+    for never in [
+        "intuence-boot: read ",
+        "intuence-boot: exiting boot services",
+        "intuence-kernel: ",
+    ] {
+        if log.contains(never) {
+            return Err(format!(
+                "the loader refused the processor, and the log still holds `{never}`"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The whole boot: the kernel's own checks, and what was on the screen each time it was looked at.
@@ -1129,14 +1164,36 @@ mod tests {
     }
 
     #[test]
-    fn the_refused_boot_ends_at_the_line_that_refuses_it() {
-        let refused = refused(&Settings::default());
-        assert!(refused.picture.is_none());
-        assert_eq!(
-            refused.markers.last().map(String::as_str),
-            Some(": CPU baseline failed")
-        );
-        assert!(!refused.failures.contains(&": CPU baseline failed"));
-        assert!(refused.failures.contains(&"intuence-kernel: panic:"));
+    fn the_refused_boot_ends_at_the_loaders_refusal() {
+        for (_, named) in REFUSED_PROCESSORS {
+            let refused = refused(&Settings::default(), named);
+            assert!(refused.picture.is_none());
+            assert_eq!(
+                refused.markers,
+                [
+                    LOADER_REFUSES.to_string(),
+                    format!(" {named}"),
+                    "; the kernel is not started".to_string()
+                ]
+            );
+            for failure in [
+                "intuence-boot: panic:",
+                "intuence-boot: read ",
+                "intuence-boot: exiting boot services",
+                "intuence-kernel: ",
+            ] {
+                assert!(refused.failures.contains(&failure), "{failure}");
+            }
+        }
+        let refusal =
+            format!("{LOADER_REFUSES} AVX2; the kernel is not started\nBdsDxe: failed to start\n");
+        assert_eq!(refused_before_the_kernel(&refusal), Ok(()));
+        assert!(refused_before_the_kernel("BdsDxe: failed to start\n").is_err());
+        for after in [
+            "intuence-boot: read \\EFI\\INTUENCE\\KERNEL.VNBF (1 bytes)\n",
+            "intuence-kernel: anything\n",
+        ] {
+            assert!(refused_before_the_kernel(&format!("{refusal}{after}")).is_err());
+        }
     }
 }

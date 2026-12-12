@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 intuence-acpi-tables.workspace = true
 intuence-boot-info = { path = "../../boot/info" }
+intuence-cpu-features.workspace = true
 intuence-paging = { path = "../paging" }
 intuence-abi = { path = "../../runtime/abi" }
 intuence-sync = { path = "sync" }

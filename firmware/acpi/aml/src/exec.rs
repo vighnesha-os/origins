@@ -502,10 +502,14 @@ impl<H: Host> Interpreter<H> {
                         let b = self.buffer_of(source)?;
                         let mut out = Vec::new();
                         let mut r = Ok(());
-                        for (k, &byte) in b.iter().enumerate() {
-                            if k > 0 {
+                        // Whether a byte came before, rather than `enumerate`'s count, which a
+                        // release build checks for overflow (TASKS item 22).
+                        let mut first = true;
+                        for &byte in &b {
+                            if !first {
                                 r = mem::extend_bytes(&mut out, b",", &mut self.budget);
                             }
+                            first = false;
                             if r.is_ok() {
                                 r = self.int_decimal(u64::from(byte), &mut out);
                             }
@@ -556,11 +560,10 @@ impl<H: Host> Interpreter<H> {
                 } else {
                     usize::try_from(limit).unwrap_or(usize::MAX)
                 };
-                let len = b
-                    .iter()
-                    .take(max)
-                    .position(|&c| c == 0)
-                    .unwrap_or_else(|| b.len().min(max));
+                // The first `max` bytes as a slice, searched as one (TASKS item 22: the slice's own
+                // search, not `take`'s count, which a release build checks for overflow).
+                let head = b.get(..b.len().min(max)).unwrap_or_default();
+                let len = head.iter().position(|&c| c == 0).unwrap_or(head.len());
                 let s = mem::copy_bytes(b.get(..len).unwrap_or(&[]), &mut self.budget);
                 mem::release(b, &mut self.budget);
                 let v = self.new_string(s?)?;

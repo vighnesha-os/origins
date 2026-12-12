@@ -119,7 +119,17 @@ pub fn own_memory(info: &BootInfo, info_addr: u64) -> [Pages; 8] {
     let touched = |base: u64, len: u64| {
         let first = base / PAGE;
         let end = base.saturating_add(len).div_ceil(PAGE);
-        (first * PAGE, if len == 0 { 0 } else { end - first })
+        // `end` is never below `first`: the page past the last byte is past the first byte's page.
+        // So the subtraction never clamps; it is written so because a release build checks for
+        // overflow (TASKS item 22), and the compiler cannot see that it cannot happen.
+        (
+            first * PAGE,
+            if len == 0 {
+                0
+            } else {
+                end.saturating_sub(first)
+            },
+        )
     };
     let array = |base: u64, count: u64, entry: usize| {
         touched(

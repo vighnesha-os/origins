@@ -241,17 +241,21 @@ pub struct FramebufferMapping {
 pub fn framebuffer_mapping(framebuffer: &Framebuffer) -> Option<FramebufferMapping> {
     framebuffer.check().ok()?;
     let phys = framebuffer.base & !(PAGE - 1);
-    let bytes =
-        (framebuffer.base + framebuffer.visible_bytes() - phys).checked_next_multiple_of(PAGE)?;
-    let virt = FRAMEBUFFER_WINDOW + phys % LARGE_PAGE;
-    if virt + bytes > FRAMEBUFFER_WINDOW + FRAMEBUFFER_WINDOW_SIZE {
+    // Checked, as a release build checks them (TASKS item 22). `check` holds the framebuffer's end
+    // below 2^52, so none of these fails for a framebuffer it passes.
+    let offset = framebuffer.base % PAGE;
+    let bytes = offset
+        .checked_add(framebuffer.visible_bytes())?
+        .checked_next_multiple_of(PAGE)?;
+    let virt = FRAMEBUFFER_WINDOW.checked_add(phys % LARGE_PAGE)?;
+    if virt.checked_add(bytes)? > FRAMEBUFFER_WINDOW + FRAMEBUFFER_WINDOW_SIZE {
         return None;
     }
     Some(FramebufferMapping {
         phys,
         virt,
         bytes,
-        first_pixel: virt + (framebuffer.base - phys),
+        first_pixel: virt.checked_add(offset)?,
     })
 }
 
@@ -393,16 +397,24 @@ pub fn table_frames(regions: &[MemoryRegion], max_regions: u64, kernel_span: u64
         .filter(|r| direct_mapped(r.kind) && r.pages > 0)
     {
         let end = r.base.checked_add(r.pages.checked_mul(PAGE)?)?;
+        // Every step checked (TASKS item 22). The region holds a page, so its last byte is at or
+        // above its base and the two subtractions never fail.
+        let last = end.checked_sub(1)?;
         directories = directories
-            .checked_add(((end - 1) >> GIB_SHIFT) - (r.base >> GIB_SHIFT))?
+            .checked_add((last >> GIB_SHIFT).checked_sub(r.base >> GIB_SHIFT)?)?
             .checked_add(1)?;
         max_physical = max_physical.max(end);
     }
-    let direct = ((max_physical >> PDPT_SHIFT) + 2)
+    let direct = (max_physical >> PDPT_SHIFT)
+        .checked_add(2)?
         .checked_add(directories)?
         .checked_add(max_regions.checked_mul(2)?)?;
-    let image =
-        1 + (kernel_span.div_ceil(1 << GIB_SHIFT) + 1) + (kernel_span.div_ceil(LARGE_PAGE) + 1);
+    // A PDPT, then a directory and a table for each GiB and each 2 MiB the image spans, and one
+    // more of each for an image that is not aligned.
+    let image = kernel_span
+        .div_ceil(1 << GIB_SHIFT)
+        .checked_add(kernel_span.div_ceil(LARGE_PAGE))?
+        .checked_add(3)?;
     let (root, framebuffer, entry_stub) = (1, 1 + 2 + 2, 2 + 2 + 2);
     direct
         .checked_add(image)?

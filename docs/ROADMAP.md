@@ -101,13 +101,13 @@ These are accepted rules, not new decisions (finding F10). Each hardware test be
 | S84-01, S84-04, S84-12 | The repository inspected, QEMU and OVMF verified, boot tests run and captured |
 | A18-V2, A18-V5, A18-V8 | The performance cost policy's record, its cost ledger and the gate on later ADRs' costs (ADR-0018; placed when landing, after ADR-0018 reached the batch) |
 
-**Marked against the tests, 2026-11-12: built, not done.** M0-3 is not shown until CI has run the workflow as TASKS item 22a changed it, and that needs a push. M0-1 and M0-2 pass on the development host since 22a.
+**Marked against the tests, 2026-11-12: built, not done.** M0-3 is not shown until CI has run the workflow as TASKS item 22a changed it, and that needs a push. M0-1 and M0-2 pass on the development host since 22a. **2026-12-12:** CI has run it on `main` since 22a landed, and M0-3's row cites one run (TASKS item 22, Q5). Marking it is the Founder session's.
 
 | Test | On the tree | Evidence |
 |---|---|---|
 | M0-1 | Passes on the development host: `verify.sh` recorded on 2026-11-12 at `b17dc8d`, from a tree with nothing uncommitted (PASS 20, FAIL 0). `rust-toolchain.toml` has §8's settings; one comment says "CLAUDE.md §11" where §8's block says "§11" | `docs/toolchain/VERIFICATION.md`; `SOURCE_PROVENANCE.md`, "TASKS item 22a" |
 | M0-2 | Passes on the development host: `verify.sh` runs all three, the `wcslen` test in the loader's own library and link, and a planted fault fails each. CI's workflow runs it; no run exists yet | `docs/toolchain/VERIFICATION.md`; `SOURCE_PROVENANCE.md`, "TASKS item 22a" |
-| M0-3 | Built, not shown: the workflow runs `verify.sh`, gives every cargo command `--locked`, and every job fails unless the compiler reports the pinned commit. No run of it exists | `.github/workflows/ci.yml`, `.github/ci/install-rust.sh`; TASKS item 22a |
+| M0-3 | Built, and run on `main`: the workflow runs `verify.sh`, gives every cargo command `--locked`, and every job fails unless the compiler reports the pinned commit. `main`'s push run 48896704382 at `3d469df1`, on 2026-12-11, passed all 44 of its jobs, "toolchain verification (verify.sh)" and "cargo xtask check" among them. Whether that shows M0-3 is the Founder session's to mark | `.github/workflows/ci.yml`, `.github/ci/install-rust.sh`; TASKS item 22a; CI run 48896704382 |
 | M0-4 | Passes | `cargo xtask check`, run on every merge into the batch |
 | M0-5 | Passes | `cargo xtask check` (the §62 lint) |
 | M0-6 | Passes | `cargo xtask check` (`dependency_check`) |

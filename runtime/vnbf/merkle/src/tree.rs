@@ -144,10 +144,11 @@ fn run(
     on_hash: impl FnMut(u8, u64, &[u8; HASH_SIZE]),
 ) -> Result<[u8; HASH_SIZE], Error> {
     let shape = Shape::new(u64::try_from(content.len()).map_err(|_| Error::TooLarge)?)?;
-    let leaves = content
-        .chunks(BLOCK_SIZE)
-        .enumerate()
-        .map(|(i, block)| leaf_hash(i as u64, block));
+    // Each block numbered by a range longer than any slice has blocks, rather than by `enumerate`,
+    // whose count a release build checks for overflow (TASKS item 22).
+    let leaves = (0..u64::MAX)
+        .zip(content.chunks(BLOCK_SIZE))
+        .map(|(i, block)| leaf_hash(i, block));
     Ok(climb(&shape, leaves, on_hash))
 }
 

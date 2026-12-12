@@ -47,6 +47,11 @@ rustflags = [
     # warns once per crate that this feature is unknown and unstable; `cargo xtask` collapses that
     # warning to one line (developer-tools/xtask/src/expected_warning.rs).
     "-C", "target-feature=+harden-sls-ret",
+    # CLAUDE.md §14 (decision item 123; TASKS item 22): the integer instructions x86-64-v3 adds, and
+    # no SIMD. Only because the loader refuses a processor below that baseline before it reads the
+    # kernel: on an older one LZCNT and TZCNT run as BSR and BSF instead of faulting.
+    # `cargo xtask image-graph-gate` holds this list (developer-tools/xtask/src/build_settings.rs).
+    "-C", "target-feature=+popcnt,+lzcnt,+bmi1,+bmi2,+movbe",
     # The link arguments that give the kernel's ELF the shape `vnbf-pack` converts to KRN
     # (VNBF §6.1.2, §6.5). The kernel is the one binary built for this target. For it
     # rustc 1.100.0 runs rust-lld with `-pie --eh-frame-hdr -z noexecstack --gc-sections

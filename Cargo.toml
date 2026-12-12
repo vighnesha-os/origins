@@ -29,6 +29,7 @@ members = [
     "firmware/acpi/tables",
     "framekernel",
     "framekernel/frame",
+    "framekernel/features",
     "framekernel/frame/sync",
     "framekernel/paging",
     "ui/rendering",
@@ -83,6 +84,7 @@ default-members = [
     "firmware/acpi/spcr",
     "firmware/acpi/tables",
     "framekernel/frame",
+    "framekernel/features",
     "framekernel/frame/sync",
     "framekernel/paging",
     "ui/rendering",
@@ -115,6 +117,7 @@ intuence-acpi-tables = { path = "firmware/acpi/tables" }
 intuence-spcr = { path = "firmware/acpi/spcr" }
 intuence-aml = { path = "firmware/acpi/aml" }
 intuence-boot-info = { path = "boot/info" }
+intuence-cpu-features = { path = "framekernel/features" }
 intuence-crypto = { path = "security/crypto" }
 intuence-random = { path = "security/random" }
 vnbf-format = { path = "runtime/vnbf/format" }
@@ -180,6 +183,10 @@ default = { level = "deny", priority = -1 }
 # One codegen unit: deterministic output (CLAUDE.md §75) and the same code shape that
 # docs/toolchain/VERIFICATION.md exercised for the §10 regressions.
 codegen-units = 1
+# CLAUDE.md §14 (decision item 123; SF-31; TASKS item 22): an integer overflow panics in every
+# release build, the kernel's and the loader's among them, rather than wrapping. A panic fails the
+# boot. `cargo xtask image-graph-gate` holds it (developer-tools/xtask/src/build_settings.rs).
+overflow-checks = true
 
 # Hashing is the hot path of tests and of developer-mode boot verification; optimize it even
 # in dev and test builds. The code uses explicit wrapping arithmetic, so release and debug

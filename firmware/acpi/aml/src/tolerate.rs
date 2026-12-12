@@ -219,10 +219,13 @@ impl<H: Host> Interpreter<H> {
             return err(ErrorKind::Grammar);
         };
         let above = b.saturating_add(1);
-        let calls = self
-            .frames
-            .get(above..)
-            .map_or(0, |f| f.iter().filter(|f| matches!(f, Frame::Call)).count());
+        // Counted by a fold rather than by `count`, which a release build checks for overflow (TASKS
+        // item 22). Frames held in memory never number `usize::MAX`, so the count never clamps.
+        let calls = self.frames.get(above..).map_or(0, |f| {
+            f.iter()
+                .filter(|f| matches!(f, Frame::Call))
+                .fold(0usize, |n, _| n.saturating_add(1))
+        });
         let keep = self.calls.len().saturating_sub(calls);
         // A serialized method among them gives back its own mutex, as its return would; what
         // `Acquire` took stays held until the evaluation ends (G2).
