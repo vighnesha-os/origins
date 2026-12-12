@@ -299,7 +299,7 @@ fn paid_to_the_byte(
     let whole = left >= launch;
     let took = Process::proof(FIRST_PROGRAM_RUN.limits, (0, 0), BOOT_PROOF_PRINCIPAL).is_some_and(
         |made| {
-            let paid = ROOT.left() == left - figure;
+            let paid = left.checked_sub(figure) == Some(ROOT.left());
             drop(made);
             paid && ROOT.left() == left
         },
@@ -309,7 +309,7 @@ fn paid_to_the_byte(
         launch::load_program(creator, &FIRST_PROGRAM, &FIRST_PROGRAM_RUN)
             .ok()
             .is_some_and(|loaded| {
-                let ahead = ROOT.left() == left - launch;
+                let ahead = left.checked_sub(launch) == Some(ROOT.left());
                 let given = Given {
                     bootstrap: None,
                     directory: None,
@@ -326,12 +326,13 @@ fn paid_to_the_byte(
                         let (bytes, mapped) = pages;
                         // After the record: the figure, and each page the launch mapped, counted
                         // apart, at its cost: no page left unpaid, and none paid twice.
+                        let holding = left.checked_sub(figure).and_then(|l| l.checked_sub(bytes));
                         let settled = (mapped, bytes) == want
-                            && ROOT.left() == left - figure - bytes
+                            && holding == Some(ROOT.left())
                             && process.account.figure() == figure;
                         sched::yield_until(|| process.ending().is_some(), tsc_hz, 10);
                         let ended = process.ending().is_some();
-                        let still = ROOT.left() == left - figure - bytes;
+                        let still = holding == Some(ROOT.left());
                         drop(process);
                         let _ = sched::wait_for_others(
                             "the root after a process's end",
@@ -377,7 +378,15 @@ fn refund_waits(com1: &mut Console, tsc_hz: u64) -> bool {
         );
         return false;
     };
-    let paid = left - ROOT.left();
+    // Checked (E-28): a root that grew is the accounting bug this proof reports, by its line.
+    let after = ROOT.left();
+    let Some(paid) = left.checked_sub(after) else {
+        let _ = writeln!(
+            com1,
+            "intuence-kernel: kernel bound: the root grew from {left} to {after} bytes when the channel's creator was made: kernel bound failed"
+        );
+        return false;
+    };
     let Ok((one, two)) = ipc::create_channel(&process.account) else {
         let _ = writeln!(
             com1,
@@ -524,7 +533,8 @@ fn objects_go_with_the_space(com1: &mut Console, bsp: CpuIndex, tsc_hz: u64) -> 
         ..LIMITS
     };
     let built = Process::proof(q_limits, (0, 0), BOOT_PROOF_PRINCIPAL).and_then(|q| {
-        let q_paid = left - ROOT.left();
+        // What the root holds once Q is made, judged below (E-28).
+        let after_q = ROOT.left();
         let object = MemoryObject::create(&q.account, PAGES * PAGE).ok()?;
         let object = ObjectRef::try_new(object).ok()?;
         let mut image = Image::new(p_limits, proof_programs::script())?;
@@ -550,12 +560,20 @@ fn objects_go_with_the_space(com1: &mut Console, bsp: CpuIndex, tsc_hz: u64) -> 
         // The object is held by P's mapping alone, and Q's account by the object alone.
         drop(object);
         drop(q);
-        Some((image.finish()?, q_paid))
+        Some((image.finish()?, after_q))
     });
-    let Some((process, q_paid)) = built else {
+    let Some((process, after_q)) = built else {
         let _ = writeln!(
             com1,
             "intuence-kernel: kernel bound: the object's creator and the process that maps it could not be made: kernel bound failed"
+        );
+        return false;
+    };
+    // Checked (E-28): a root that grew is the accounting bug this proof reports, by its line.
+    let Some(q_paid) = left.checked_sub(after_q) else {
+        let _ = writeln!(
+            com1,
+            "intuence-kernel: kernel bound: the root grew from {left} to {after_q} bytes when the object's creator was made: kernel bound failed"
         );
         return false;
     };
@@ -578,7 +596,7 @@ fn objects_go_with_the_space(com1: &mut Console, bsp: CpuIndex, tsc_hz: u64) -> 
     sched::reap();
     sched::yield_until(|| process.termination().raised(), tsc_hz, 5);
     let space_gone = userspace::spaces_freed() != freed;
-    let back = ROOT.left() == both + q_paid;
+    let back = both.checked_add(q_paid) == Some(ROOT.left());
     drop(process);
     let ok = started && ended && space_kept && still_out && space_gone && back;
     let _ = writeln!(
